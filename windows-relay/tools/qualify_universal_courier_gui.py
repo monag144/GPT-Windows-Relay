@@ -169,6 +169,7 @@ def main():
                                                    "SENDER_EDITOR_ROLES=",
                                                    "SENDER_ELIGIBLE_FIELDS=",
                                                    "SENDER_UIA_DESCENDANTS=",
+                                                   "SENDER_UIA_RAW_CHILDREN=",
                                                    "SENDER_FOCUSED_ROLE=",
                                                    "SENDER_UIA_ROLES=")))[-1400:]
                 for line in output.splitlines():
