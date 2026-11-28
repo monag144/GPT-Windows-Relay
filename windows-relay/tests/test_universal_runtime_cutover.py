@@ -50,6 +50,12 @@ class UniversalCutoverTests(unittest.TestCase):
         self.assertIn("git diff --quiet",tool)
         self.assertIn("git diff --cached --quiet",tool)
         self.assertIn("git merge --ff-only FETCH_HEAD",tool)
+        self.assertIn("git rev-parse --abbrev-ref HEAD",tool)
+        self.assertIn('if /I not "%BRANCH%"=="HEAD"',tool)
+        self.assertIn('if /I not "%BRANCH%"=="fix/pce20-single-send-no-duplicate-20261122"',tool)
+        self.assertIn("PCE20_ONESHOT=BLOCKED_CANNOT_PAUSE_AUTO_SEND",tool)
+        self.assertLess(tool.index("desktop_native_relay.py auto-send-off"),
+                        tool.index("git fetch --quiet origin"))
         self.assertIn("qualify_pr34_from_relay.py",tool)
         self.assertIn("qualify_notepadpp_gui.py",tool)
         self.assertLess(tool.index("qualify_notepadpp_gui.py"),

@@ -8,8 +8,18 @@ if /I not "%ROOT:~-5%"==" PR34" (
   exit /b 2
 )
 cd /d "%ROOT%" || exit /b 2
-for /f "delims=" %%B in ('git branch --show-current') do set "BRANCH=%%B"
-if /I not "%BRANCH%"=="fix/pce20-single-send-no-duplicate-20261122" (
+rem Suspend Auto Send BEFORE tests, including on detached HEAD, so the
+rem previously queued diagnostic cannot be inserted into an unrelated app.
+python windows-relay\desktop_native_relay.py auto-send-off
+if errorlevel 1 (
+  echo PCE20_ONESHOT=BLOCKED_CANNOT_PAUSE_AUTO_SEND
+  exit /b 2
+)
+rem PR34 was intentionally created as a detached worktree. Accept HEAD,
+rem but never operate from an unrelated named branch.
+set "BRANCH="
+for /f "delims=" %%B in ('git rev-parse --abbrev-ref HEAD') do set "BRANCH=%%B"
+if /I not "%BRANCH%"=="HEAD" if /I not "%BRANCH%"=="fix/pce20-single-send-no-duplicate-20261122" (
   echo PCE20_ONESHOT=BLOCKED_WRONG_BRANCH
   exit /b 2
 )
