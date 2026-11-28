@@ -201,6 +201,9 @@ def native_snapshot():
         phase_line='CHAT SEND PENDING • saved draft awaiting verified send-only retry'
     elif delivery_blocked:
         phase_line='COURIER OUTBOX HELD • '+delivery_error[:70]
+    elif result=='FORCE_CLEAR_COMPLETE' and not force_send_action:
+        # Retain the terminal force-clear receipt over generic idle/empty status.
+        phase_line='FORCE CLEAR COMPLETE • no unsent result available'
     elif live and armed and not off and force_send_action and not report.get('auto_send'):
         phase_line='AUTO SEND OFF • queued output; enable Auto Send or use FORCE SEND'
     elif live and armed and not off and not outstanding_count and not report.get('explicit_output_requests_pending',0):
@@ -211,8 +214,6 @@ def native_snapshot():
         phase_line='OUTPUT QUEUED • waiting for focused text field'
     elif phase=='WAITING_FOR_CHATGPT_APP':
         phase_line='UI SOURCE NOT OPEN • foreground sender READY'
-    elif result=='FORCE_CLEAR_COMPLETE' and not force_send_action:
-        phase_line='FORCE CLEAR COMPLETE • no unsent result available'
     elif outstanding_count:
         phase_line='COURIER OUTBOX HISTORY • '+str(outstanding_count)+' unresolved'
     category=str(report.get('destination_category') or '')
