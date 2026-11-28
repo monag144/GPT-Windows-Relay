@@ -101,6 +101,19 @@ class CourierHudStartupTests(unittest.TestCase):
         self.assertNotIn('native_delivery_control("force-delivery"', HUD_SOURCE)
         self.assertIn('def reconcile_force_send_requests(state: wr.State)', Path(native.__file__).read_text(encoding="utf-8"))
 
+    def test_no_output_queued_is_not_reported_as_ready_to_send(self):
+        status={"native_running":True,"native_armed":True,"native_off":False,
+                "auto_send":True,"phase":"AWAITING_TEXT_FIELD",
+                "explicit_output_requests_pending":0}
+        with mock.patch.object(native,"get_status",return_value=status), \
+             mock.patch.object(hud,"read_json",return_value={"outbound_deliveries":{}}), \
+             mock.patch.object(hud,"action_detail",return_value=(None,None)):
+            snap=hud.native_snapshot()
+        self.assertIsNone(snap["force_send_action"])
+        self.assertIn("NO OUTPUT QUEUED",snap["phase"])
+        self.assertIn("snap.get('force_send_action') and",HUD_SOURCE)
+        self.assertIn("reason_code",HUD_SOURCE)
+
     def test_force_send_does_not_replay_aborted_result_after_force_clear(self):
         result_id="PCE20-ABORTED-001"
         status={"native_running":True, "native_armed":True, "native_off":False,

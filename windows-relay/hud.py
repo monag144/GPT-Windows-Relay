@@ -203,6 +203,10 @@ def native_snapshot():
         phase_line='COURIER OUTBOX HELD • '+delivery_error[:70]
     elif live and armed and not off and force_send_action and not report.get('auto_send'):
         phase_line='AUTO SEND OFF • queued output; enable Auto Send or use FORCE SEND'
+    elif live and armed and not off and not outstanding_count and not report.get('explicit_output_requests_pending',0):
+        phase_line='NO OUTPUT QUEUED • Auto Send awaits a new result'
+    elif report.get('explicit_output_requests_pending',0):
+        phase_line='OUTPUT INTAKE PENDING • waiting for journal'
     elif phase=='AWAITING_TEXT_FIELD':
         phase_line='OUTPUT QUEUED • waiting for focused text field'
     elif phase=='WAITING_FOR_CHATGPT_APP':
@@ -1030,7 +1034,11 @@ def run_ui():
             receipt=read_json(native.FORCE_SEND_RECEIPTS /
                               (manual_send["id"]+".json"),None)
             if isinstance(receipt,dict) and receipt.get("id")==manual_send["id"]:
-                manual_send["result"]=str(receipt.get("result") or "UNKNOWN")
+                result=str(receipt.get("result") or "UNKNOWN")
+                code=str(receipt.get("reason_code") or "")
+                if result=="REJECTED" and re.fullmatch(r"[A-Z0-9_]{3,100}",code):
+                    result+=" • "+code
+                manual_send["result"]=result
                 manual_send["since"]=time.monotonic()
         snap=snapshot()
         if snap.get('native_mode'):
@@ -1079,6 +1087,7 @@ def run_ui():
             force_command_btn.configure(
                 text="SENDING…" if sending else "FORCE SEND",
                 state='normal' if snap["online"] and armed and
+                      snap.get('force_send_action') and
                       not snap.get("native_off") and not sending else 'disabled',
                 bg="#174ea6" if snap.get("force_send_action") else "#3c4043")
             force_abort_btn.configure(state='normal' if delivery_phase in ('READY','PRE_SUBMIT_FAILED') else 'disabled')

@@ -200,6 +200,8 @@ def clear_pending_deliveries(state: wr.State):
 
 def get_status() -> dict:
     cfg = configuration()
+    # Explicit intake may be pending independently of the saved outbox.
+    queued_intake = sum(1 for _ in OUTPUT_REQUESTS.glob("*.json")) if OUTPUT_REQUESTS.is_dir() else 0
     try:
         live = json.loads(STATUS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -209,6 +211,7 @@ def get_status() -> dict:
         "native_running": runner_active(),
         "native_off": cfg["off"],
         "auto_send": cfg["auto_send"],
+        "explicit_output_requests_pending": queued_intake,
         "pid": live.get("pid"),
         "heartbeat_utc": live.get("updated_utc"),
         "phase": live.get("phase", "STOPPED"),
@@ -526,6 +529,7 @@ def reconcile_force_send_requests(state: wr.State) -> int:
         request_id = path.stem
         aid = ""
         outcome = "REJECTED"
+        reason_code = None
         try:
             if path.is_symlink() or not re.fullmatch(r"[0-9a-f]{32}", request_id):
                 raise ValueError("FORCE_SEND_REQUEST_INVALID_PATH")
@@ -573,13 +577,17 @@ def reconcile_force_send_requests(state: wr.State) -> int:
             note("NATIVE_FORCE_SEND=" + outcome, "ACTION=" + aid, "REQUEST=" + request_id)
             processed += 1
         except (OSError, ValueError, RuntimeError, wr.RelayError) as exc:
-            note("NATIVE_FORCE_SEND=REJECTED", "ERROR=" + type(exc).__name__,
+            raw_code = str(exc)
+            reason_code = (raw_code if re.fullmatch(r"[A-Z0-9_]{3,100}", raw_code)
+                           else type(exc).__name__.upper())
+            note("NATIVE_FORCE_SEND=REJECTED", "ERROR=" + reason_code,
                  "REQUEST=" + request_id)
         finally:
             if claimed.is_file():
                 FORCE_SEND_RECEIPTS.mkdir(parents=True, exist_ok=True)
                 write_json(FORCE_SEND_RECEIPTS / (request_id + ".json"), {
                     "id": request_id, "action_id": aid, "result": outcome,
+                    "reason_code": reason_code if outcome == "REJECTED" else None,
                     "finished_utc": utc(),
                 })
                 claimed.unlink(missing_ok=True)

@@ -32,6 +32,15 @@ class NativeEditorContract(unittest.TestCase):
         self.assertNotIn("SendNumber(hwnd,12",NATIVE)
         self.assertNotIn("SendString(hwnd,12",NATIVE)
 
+    def test_scintilla_support_uses_marshaled_windows_messages(self):
+        self.assertIn('Equals("Scintilla",StringComparison.OrdinalIgnoreCase)',NATIVE)
+        self.assertIn('SendNumber(child,2140',NATIVE)
+        self.assertIn('NATIVE_SCINTILLA_VERIFIED',NATIVE)
+        self.assertIn('written.ToInt64()!=n',NATIVE)
+        self.assertIn('WM_GETTEXT',NATIVE)
+        self.assertNotIn('SendNumber(hwnd,2182',NATIVE)
+        self.assertNotIn('SendString(hwnd,2182',NATIVE)
+
     def test_existing_journal_and_one_click_checks_remain(self):
         for token in ("Test-EditorIsCertainlyEmpty $target",
                       "Assert-CurrentTarget $target",
