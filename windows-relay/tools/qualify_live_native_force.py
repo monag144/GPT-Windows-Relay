@@ -64,6 +64,14 @@ def main():
         return 2
     text = safe_known_queued_text()
     if text is None:
+        # Do not silently pass when the known pending test is still READY
+        # but its saved bytes are unavailable or fail integrity validation.
+        if native.STATE.is_file():
+            snapshot = json.loads(native.STATE.read_text(encoding="utf-8"))
+            entry = snapshot.get("outbound_deliveries", {}).get(ACTION, {})
+            if isinstance(entry, dict) and entry.get("phase") == "READY":
+                print("LIVE_NATIVE_FORCE=FAIL_KNOWN_READY_TEST_SOURCE_INVALID")
+                return 1
         print("LIVE_NATIVE_FORCE=SKIPPED_NO_EXACT_READY_TEST_OUTPUT")
         return 0
     status = native.get_status()
