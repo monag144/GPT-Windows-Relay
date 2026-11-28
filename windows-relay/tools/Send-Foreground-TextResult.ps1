@@ -188,6 +188,7 @@ function Get-ForegroundEditable {
     $script:targetProbeEditorRoles=0
     $script:targetProbeEligible=0
     $script:targetProbeDescendants=0
+    $script:targetProbeRawChildren=0
     $script:targetProbeFocusRole='UNKNOWN'
     $script:targetProbeRoleHistogram=@{}
     $script:targetProbeChildWindows=0
@@ -227,6 +228,18 @@ function Get-ForegroundEditable {
             [System.Windows.Automation.TreeScope]::Descendants,
             [System.Windows.Automation.Condition]::TrueCondition)
         $script:targetProbeDescendants=$descendants.Count
+        if($descendants.Count -eq 0){
+            # If the provider exposes no nodes through FindAll, check only
+            # first-level raw UIA children. No text or titles are queried.
+            try{
+                $walk=[System.Windows.Automation.TreeWalker]::RawViewWalker
+                $rawChild=$walk.GetFirstChild($window)
+                for($k=0;$k -lt 80 -and $null -ne $rawChild;$k++){
+                    $script:targetProbeRawChildren++
+                    $rawChild=$walk.GetNextSibling($rawChild)
+                }
+            }catch{$script:targetProbeRawChildren=-1}
+        }
         foreach($node in $descendants){
             try{
                 $role=[string]$node.Current.ControlType.ProgrammaticName
@@ -731,6 +744,7 @@ try{
         Write-Output ('SENDER_EDITOR_ROLES='+[string]$script:targetProbeEditorRoles)
         Write-Output ('SENDER_ELIGIBLE_FIELDS='+[string]$script:targetProbeEligible)
         Write-Output ('SENDER_UIA_DESCENDANTS='+[string]$script:targetProbeDescendants)
+        Write-Output ('SENDER_UIA_RAW_CHILDREN='+[string]$script:targetProbeRawChildren)
         Write-Output ('SENDER_FOCUSED_ROLE='+[string]$script:targetProbeFocusRole)
         $buckets=@($script:targetProbeRoleHistogram.Keys | Sort-Object | ForEach-Object {
             $_+':'+[string]$script:targetProbeRoleHistogram[$_]
