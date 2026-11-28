@@ -54,6 +54,8 @@ public static class CourierForegroundInput {
 }
 '@
 
+. (Join-Path $PSScriptRoot 'Courier-NativeEditor.ps1')
+
 function Test-EligibleEditor($window,$node){
     if($null -eq $node){return $false}
     try{
@@ -263,6 +265,12 @@ function Get-ForegroundEditable {
         if($named.Count -eq 1){$editor=$named[0]}
         elseif($all.Count -eq 1){$editor=$all[0]}
         else{
+            # UIA sometimes exposes real Win32 Edit children as Pane.
+            # Only try native HWND discovery when ZERO UIA fields qualify.
+            if($all.Count -eq 0){
+                $native=Resolve-CourierNativeEditor $window $hwnd
+                if($null -ne $native){return $native}
+            }
             $script:targetProbe=('EDITOR_MATCH_COUNT_'+$all.Count+'_NAMED_'+$named.Count)
             return $null
         }  # Ambiguous fields: never type into a guess.
@@ -294,6 +302,14 @@ function Get-ForegroundEditable {
 }
 
 function Read-EditorText($target){
+    if($target.native){
+        if(-not [CourierNativeEditor]::Writable($target.handle,$target.nativeHwnd)){
+            throw 'NATIVE_TARGET_NOT_WRITABLE'
+        }
+        $content=[CourierNativeEditor]::ReadText($target.nativeHwnd)
+        if($null -eq $content){throw 'NATIVE_TEXT_READ_UNAVAILABLE'}
+        return $content
+    }
     # A UIA ValuePattern can stay stale after Electron processes SendInput.
     # Consult both fresh ValuePattern and TextPattern; prefer a nonempty
     # editable body over placeholder or stale ValuePattern text.
@@ -325,6 +341,10 @@ function Test-PlainOwnText($value){
 function Test-EditorContainsMarker($target,[string]$marker){
     if($PlainText){
         try{return (Test-PlainOwnText (Read-EditorText $target))}
+        catch{return $false}
+    }
+    if($target.native){
+        try{return (Read-EditorText $target).Contains($marker)}
         catch{return $false}
     }
     # UIA patterns are queried fresh after each input batch; React editors
@@ -369,6 +389,14 @@ function Test-EmptyOrPlaceholder([string]$value){
 }
 
 function Test-EditorIsCertainlyEmpty($target){
+    if($target.native){
+        try{
+            Assert-CurrentTarget $target
+            $current=Read-EditorText $target
+            Assert-CurrentTarget $target
+            return ($null -ne $current -and $current.Length -eq 0)
+        }catch{return $false}
+    }
     # All foreground apps obey the same empty-field rule, even Notepad.
     # Every exposed readable pattern must agree that no user text exists.
     # Unknown, stale or inaccessible values fail closed; no keyboard input.
@@ -407,6 +435,15 @@ function Assert-CurrentTarget($target){
     if([CourierForegroundInput]::GetForegroundWindow() -ne $target.handle){
         throw 'FOREGROUND_TARGET_CHANGED_DURING_INPUT'
     }
+    if($target.native){
+        if(-not [CourierNativeEditor]::Writable($target.handle,$target.nativeHwnd)){
+            throw 'NATIVE_TARGET_BECAME_PROTECTED'
+        }
+        if([CourierNativeEditor]::FocusedChild($target.handle) -ne $target.nativeHwnd){
+            throw 'FOCUSED_EDITOR_CHANGED_DURING_INPUT'
+        }
+        return
+    }
     $fresh=[System.Windows.Automation.AutomationElement]::FocusedElement
     if($null -eq $fresh -or -not (Test-EditorOwnsFocus $target.editor)){
         throw 'FOCUSED_EDITOR_CHANGED_DURING_INPUT'
@@ -417,6 +454,7 @@ function Assert-CurrentTarget($target){
 }
 
 function Find-SendButton($target){
+    if($target.native){return (Find-CourierNativeSendButton $target)}
     # Generic Send capability: Name, HelpText or AutomationId on a visible
     # enabled button. An icon-only Custom control requires InvokePattern.
     # No guessing when several controls qualify.
@@ -476,6 +514,11 @@ function Test-ConversationReceiptNotComposer($target,[string]$marker){
     # Short identical snippets cannot establish an independent chat receipt.
     $expected=($script:wire -replace '\s+',' ').Trim()
     if($PlainText -and $expected.Length -lt 16){return $false}
+    if($target.native){
+        # Only an independent native static label, not the editor, can prove posting.
+        if($PlainText){return (Test-CourierNativePostedReceipt $target)}
+        return $false
+    }
     # Chat messages may appear as Text nodes or Document controls.
     # Exclude editor, descendants and ancestors from receipt evidence.
     $nodes=$target.window.FindAll(
@@ -534,6 +577,12 @@ function Test-ExactOwnDraft($target,[string]$marker){
 }
 
 function Get-EditorCategory($target){
+    if($target.native){
+        if($null -ne (Find-CourierNativeSendButton $target)){
+            return 'MESSAGE_COMPOSER'
+        }
+        return 'TEXT_EDITOR'
+    }
     # UIA capability category ONLY. No app/process name, URL, chat ID or
     # vendor decides whether this is a message composer or plain text editor.
     try{
@@ -555,6 +604,7 @@ function Test-MessagingComposerTarget($target){
 function Invoke-ExistingDraftSubmit($target,$send){
     Assert-RunnerAllowed
     Assert-CurrentTarget $target
+    Assert-CourierNativeSendButton $target $send
     # Recover only through a uniquely identified Send control in this foreground app.
     # Enter is not a Send-button substitute and must never create another post.
     if($null -eq $send){throw 'SUBMIT_ONLY_SEND_CONTROL_NOT_IDENTIFIED'}
@@ -865,6 +915,7 @@ try{
     }
     # Initial submission and send-only recovery use the same explicit
     # Send control.  Never treat Enter as a substitute for clicking Send.
+    Assert-CourierNativeSendButton $target $send
     $box=$send.Current.BoundingRectangle
     $rootBox=$target.window.Current.BoundingRectangle
     $cx=[int][Math]::Round(($box.Left+$box.Right)/2)
