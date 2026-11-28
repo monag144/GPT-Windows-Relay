@@ -38,6 +38,12 @@ if errorlevel 1 (
   echo PCE20_ONESHOT=ACTIVATION_FAILED_NO_BLIND_RETRY
   exit /b 1
 )
+python windows-relay\tools\qualify_live_native_force.py
+if errorlevel 1 (
+  echo PCE20_ONESHOT=ACTIVATED_BUT_LIVE_NATIVE_FAILED
+  python windows-relay\desktop_native_relay.py status
+  exit /b 1
+)
 python windows-relay\desktop_native_relay.py status
-echo PCE20_ONESHOT=PASS
+echo PCE20_ONESHOT=COMPLETE_SEE_LIVE_NATIVE_RECEIPT
 exit /b 0

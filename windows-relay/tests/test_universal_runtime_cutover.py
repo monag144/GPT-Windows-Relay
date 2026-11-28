@@ -62,6 +62,16 @@ class UniversalCutoverTests(unittest.TestCase):
         self.assertIn("-settingsDir=",gui)
         self.assertIn("TemporaryDirectory(",gui)
         self.assertIn("SendMessageTimeoutW",gui)
+        live=(ROOT/"tools"/"qualify_live_native_force.py").read_text(encoding="utf-8")
+        self.assertIn('ACTION = "PCE20-LIVE-E2E-20261128-01"',live)
+        self.assertIn('record.get("phase") != "READY"',live)
+        self.assertIn('record.get("wire_format") != "plain_text"',live)
+        self.assertIn('native.request_force_send(ACTION, hwnd)',live)
+        self.assertIn('LIVE_NATIVE_FORCE=PASS',live)
+        self.assertIn('native.update_control("auto-send-on")',live)
+        self.assertIn('qualify_live_native_force.py',tool)
+        self.assertLess(tool.index("Activate-UniversalCourier-PR34.ps1"),
+                        tool.index("qualify_live_native_force.py"))
         self.assertNotIn("git reset",tool)
         self.assertNotIn("github.com/actions",tool.lower())
 

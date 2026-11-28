@@ -63,7 +63,8 @@ def main():
         str(ROOT/"windows-relay"/"desktop_native_relay.py"),
         str(ROOT/"windows-relay"/"hud.py"),
         str(ROOT/"windows-relay"/"tests"/"test_universal_runtime_cutover.py"),
-        str(ROOT/"windows-relay"/"tools"/"qualify_notepadpp_gui.py")],ROOT,30)
+        str(ROOT/"windows-relay"/"tools"/"qualify_notepadpp_gui.py"),
+        str(ROOT/"windows-relay"/"tools"/"qualify_live_native_force.py")],ROOT,30)
     print("PY_COMPILE="+("PASS" if compiled.returncode==0 else "FAIL"),flush=True)
     if compiled.returncode:
         print("COMPILE_ERROR="+compiled.stderr[-500:],flush=True)
