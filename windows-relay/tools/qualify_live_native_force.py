@@ -72,7 +72,10 @@ def main():
             if isinstance(entry, dict) and entry.get("phase") == "READY":
                 print("LIVE_NATIVE_FORCE=FAIL_KNOWN_READY_TEST_SOURCE_INVALID")
                 return 1
-        print("LIVE_NATIVE_FORCE=SKIPPED_NO_EXACT_READY_TEST_OUTPUT")
+        print("LIVE_NATIVE_FORCE=BLOCKED_NO_EXACT_READY_TEST_OUTPUT")
+        return 2
+    if "--preflight" in sys.argv[1:]:
+        print("LIVE_NATIVE_PREFLIGHT=PASS; EXACT_READY_ZERO_ATTEMPTS=TRUE")
         return 0
     status = native.get_status()
     if not status["native_running"] or not status["native_armed"] or status["auto_send"]:

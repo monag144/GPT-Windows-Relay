@@ -43,7 +43,15 @@ if errorlevel 1 (
   echo AUTO_SEND=OFF_NO_PRODUCTION_RESTART
   exit /b 1
 )
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "windows-relay\tools\Activate-UniversalCourier-PR34.ps1" -ExpectedCommit %EXPECTED% -EnableAutoSend
+rem Confirm the exact queued live test exists BEFORE changing the running engine.
+python windows-relay\tools\qualify_live_native_force.py --preflight
+if errorlevel 1 (
+  echo PCE20_ONESHOT=BLOCKED_LIVE_TEST_PACKET_NOT_READY
+  echo AUTO_SEND=OFF_NO_PRODUCTION_RESTART
+  exit /b 1
+)
+rem Auto Send stays OFF until the live isolated-editor test proves delivery.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "windows-relay\tools\Activate-UniversalCourier-PR34.ps1" -ExpectedCommit %EXPECTED%
 if errorlevel 1 (
   echo PCE20_ONESHOT=ACTIVATION_FAILED_NO_BLIND_RETRY
   exit /b 1

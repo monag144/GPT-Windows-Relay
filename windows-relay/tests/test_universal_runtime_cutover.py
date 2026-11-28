@@ -75,9 +75,15 @@ class UniversalCutoverTests(unittest.TestCase):
         self.assertIn('native.request_force_send(ACTION, hwnd)',live)
         self.assertIn('LIVE_NATIVE_FORCE=PASS',live)
         self.assertIn('native.update_control("auto-send-on")',live)
-        self.assertIn('qualify_live_native_force.py',tool)
+        self.assertIn('qualify_live_native_force.py --preflight',tool)
+        self.assertIn('PCE20_ONESHOT=BLOCKED_LIVE_TEST_PACKET_NOT_READY',tool)
+        self.assertNotIn('-EnableAutoSend',tool)
+        self.assertLess(tool.index("qualify_live_native_force.py --preflight"),
+                        tool.index("Activate-UniversalCourier-PR34.ps1"))
         self.assertLess(tool.index("Activate-UniversalCourier-PR34.ps1"),
-                        tool.index("qualify_live_native_force.py"))
+                        tool.rindex("qualify_live_native_force.py"))
+        self.assertIn('LIVE_NATIVE_PREFLIGHT=PASS',live)
+        self.assertIn('LIVE_NATIVE_FORCE=BLOCKED_NO_EXACT_READY_TEST_OUTPUT',live)
         self.assertNotIn("git reset",tool)
         self.assertNotIn("github.com/actions",tool.lower())
 
