@@ -10,7 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# tools/verify_universal_courier_release.py lives two levels below repo root.
+# Both unittest discovery paths are repository-root relative.
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def suite(name: str, cwd: Path, args: list[str]) -> bool:

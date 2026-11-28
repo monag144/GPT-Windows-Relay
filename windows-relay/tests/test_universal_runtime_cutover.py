@@ -4,6 +4,7 @@ No runtime reboot or GUI execution: source checks plus PowerShell AST parsing.
 """
 from __future__ import annotations
 import os
+import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +17,16 @@ RECONCILE=(ROOT/"tools"/"Reconcile-OriginalDesktopHUD.ps1").read_text(encoding="
 
 
 class UniversalCutoverTests(unittest.TestCase):
+    def test_release_verifier_resolves_repository_test_roots(self):
+        helper=ROOT/"tools"/"verify_universal_courier_release.py"
+        spec=importlib.util.spec_from_file_location("courier_release_verifier",helper)
+        self.assertIsNotNone(spec)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.ROOT,ROOT.parent)
+        self.assertTrue((module.ROOT/"windows-relay"/"tests").is_dir())
+        self.assertTrue((module.ROOT/"consumer"/"tests").is_dir())
+
     def test_cutover_is_guarded_by_test_pass_and_exact_source_hash(self):
         self.assertIn("SOURCE_HEAD_MISMATCH",CUTOVER)
         self.assertIn("TRACKED_WORKTREE_DIRTY_REFUSE_ACTIVATION",CUTOVER)
