@@ -108,7 +108,8 @@ def main():
                      "sender_result":"","clicks":None,"editor_ok":False,
                      "message_ok":False,"fixture_pid":None,
                      "foreground_before_pid":None,"foreground_after_pid":None,
-                     "sender_target_pid":None,"target_diagnostic":None}
+                     "sender_target_pid":None,"target_diagnostic":None,
+                     "native_child_classes":{}}
             try:
                 gui=subprocess.Popen([str(exe),title,str(case),initial,
                                       "send" if has_send else "editor"],
@@ -128,6 +129,26 @@ def main():
                 user32.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
                 summary["fixture_pid"]=int(gui.pid)
                 summary["foreground_before_pid"]=int(pid.value)
+                # Compare native HWND child classes against the sender's UIA
+                # roles. No text, captions, window titles or input is read.
+                classes={}
+                callback_type=ctypes.WINFUNCTYPE(ctypes.c_bool,ctypes.c_void_p,ctypes.c_ssize_t)
+                user32.GetClassNameW.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_int]
+                user32.GetClassNameW.restype=ctypes.c_int
+                user32.EnumChildWindows.argtypes=[ctypes.c_void_p,callback_type,ctypes.c_ssize_t]
+                user32.EnumChildWindows.restype=ctypes.c_bool
+                def observe_child(handle, unused):
+                    name_buffer=ctypes.create_unicode_buffer(100)
+                    user32.GetClassNameW(handle,name_buffer,len(name_buffer))
+                    bits=name_buffer.value.split(".")
+                    group=".".join(bits[:2]) if len(bits)>1 else name_buffer.value
+                    if not group:
+                        group="UNIDENTIFIED"
+                    classes[group]=classes.get(group,0)+1
+                    return True
+                enumeration_callback=callback_type(observe_child)
+                user32.EnumChildWindows(hwnd,enumeration_callback,0)
+                summary["native_child_classes"]=classes
                 expect(pid.value==gui.pid,"WINDOW_OWNER_MISMATCH_REFUSE_INPUT")
                 expect(int(user32.GetForegroundWindow() or 0)==hwnd,
                        "FIXTURE_NOT_FOREGROUND_REFUSE_INPUT")
@@ -146,7 +167,10 @@ def main():
                                                    "SENDER_TARGET_DIAGNOSTIC=",
                                                    "SENDER_TARGET_PID=",
                                                    "SENDER_EDITOR_ROLES=",
-                                                   "SENDER_ELIGIBLE_FIELDS=")))[-1100:]
+                                                   "SENDER_ELIGIBLE_FIELDS=",
+                                                   "SENDER_UIA_DESCENDANTS=",
+                                                   "SENDER_FOCUSED_ROLE=",
+                                                   "SENDER_UIA_ROLES=")))[-1400:]
                 for line in output.splitlines():
                     if line.startswith("SENDER_TARGET_DIAGNOSTIC="):
                         summary["target_diagnostic"]=line.partition("=")[2][:90]
@@ -209,7 +233,8 @@ def main():
                   "; rc="+str(summary["sender_rc"])+
                   "; fixture_pid="+str(summary["fixture_pid"])+
                   "; sender_target_pid="+str(summary["sender_target_pid"])+
-                  "; sender="+summary["sender_result"][-380:].replace("\n"," | ")+
+                  "; win32_classes="+str(summary["native_child_classes"])+
+                  "; sender="+summary["sender_result"][-520:].replace("\n"," | ")+
                   ("; diagnostic="+fault[-380:].replace("\n"," | ") if fault else ""),
                   flush=True)
     finally:
