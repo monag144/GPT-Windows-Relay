@@ -187,6 +187,10 @@ function Get-ForegroundEditable {
     $script:targetProbePid=0
     $script:targetProbeEditorRoles=0
     $script:targetProbeEligible=0
+    $script:targetProbeDescendants=0
+    $script:targetProbeFocusRole='UNKNOWN'
+    $script:targetProbeRoleHistogram=@{}
+    $script:targetProbeChildWindows=0
     $hwnd=[CourierForegroundInput]::GetForegroundWindow()
     if($hwnd -eq [IntPtr]::Zero){
         $script:targetProbe='NO_FOREGROUND_WINDOW';return $null
@@ -207,6 +211,11 @@ function Get-ForegroundEditable {
         return $null
     }
     $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
+    if($null -ne $focused){
+        try{
+            $script:targetProbeFocusRole=[string]$focused.Current.ControlType.ProgrammaticName
+        }catch{$script:targetProbeFocusRole='UNAVAILABLE'}
+    }
     $editor=$null
     $editor=Resolve-FocusedEditor $window $focused
     if($null -eq $editor){
@@ -217,11 +226,18 @@ function Get-ForegroundEditable {
         $descendants=$window.FindAll(
             [System.Windows.Automation.TreeScope]::Descendants,
             [System.Windows.Automation.Condition]::TrueCondition)
+        $script:targetProbeDescendants=$descendants.Count
         foreach($node in $descendants){
             try{
-                if(([string]$node.Current.ControlType.ProgrammaticName) -in @('ControlType.Edit','ControlType.Document')){
+                $role=[string]$node.Current.ControlType.ProgrammaticName
+                if($role -in @('ControlType.Edit','ControlType.Document')){
                     $script:targetProbeEditorRoles++
                 }
+                if($role -notmatch '^ControlType\.[A-Za-z]+$'){$role='UNKNOWN'}
+                if(-not $script:targetProbeRoleHistogram.ContainsKey($role)){
+                    $script:targetProbeRoleHistogram[$role]=0
+                }
+                $script:targetProbeRoleHistogram[$role]++
             }catch{}
             if(-not (Test-EligibleEditor $window $node)){continue}
             $script:targetProbeEligible++
@@ -714,6 +730,12 @@ try{
         Write-Output ('SENDER_TARGET_PID='+[string]$script:targetProbePid)
         Write-Output ('SENDER_EDITOR_ROLES='+[string]$script:targetProbeEditorRoles)
         Write-Output ('SENDER_ELIGIBLE_FIELDS='+[string]$script:targetProbeEligible)
+        Write-Output ('SENDER_UIA_DESCENDANTS='+[string]$script:targetProbeDescendants)
+        Write-Output ('SENDER_FOCUSED_ROLE='+[string]$script:targetProbeFocusRole)
+        $buckets=@($script:targetProbeRoleHistogram.Keys | Sort-Object | ForEach-Object {
+            $_+':'+[string]$script:targetProbeRoleHistogram[$_]
+        })
+        Write-Output ('SENDER_UIA_ROLES='+($buckets -join ','))
         Write-Output 'SENDER_STAGE=AWAITING_FOREGROUND_TEXT_FIELD'
         Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         exit 0
