@@ -181,8 +181,12 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("MANUAL_INSERTION_ONCE_VERIFIED",SENDER)
         self.assertIn("MANUAL_FOREGROUND_INSERTED_NO_BLIND_SEND",SENDER)
         self.assertIn("Resolve-CourierNativeEditor $window $hwnd",SENDER)
-        self.assertLess(SENDER.index("$native=Resolve-CourierNativeEditor $window $hwnd"),
-                        SENDER.index("$focused=[System.Windows.Automation.AutomationElement]::FocusedElement"))
+        # Compare within Get-ForegroundEditable, not a different helper's
+        # earlier FocusedElement use.
+        resolver=SENDER.split("function Get-ForegroundEditable {",1)[1].split(
+            "function Read-EditorText(",1)[0]
+        self.assertLess(resolver.index("$native=Resolve-CourierNativeEditor $window $hwnd"),
+                        resolver.index("$focused=[System.Windows.Automation.AutomationElement]::FocusedElement"))
         self.assertIn("if($manualAppend){",SENDER)
         self.assertIn("Resolve-CourierNativeEditor $window $hwnd -FocusedOnly",SENDER)
         self.assertIn("Resolve-CourierNativeEditor $null $hwnd -FocusedOnly",SENDER)
@@ -206,6 +210,8 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("$inputText=$script:wire", SENDER)
         self.assertIn('Replace("`r",\' \').Replace("`n",\' \')', SENDER)
         self.assertEqual(SENDER.count("function Read-EditorText"), 1)
+        self.assertEqual(SENDER.count("function Get-ForegroundEditable {"),1)
+        self.assertEqual(SENDER.count("function Test-ExactlyOneManualInsertion("),1)
         self.assertNotIn("\n}\n){\n", SENDER)
         self.assertIn("AWAITING_TEXT_FIELD", NATIVE)
         self.assertNotIn("Get-ChatGPTWindow", SENDER)
