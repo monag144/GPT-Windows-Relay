@@ -39,17 +39,12 @@ public static class CourierNativeEditor {
         StringBuilder name=new StringBuilder(140);
         return GetClassNameW(hwnd,name,name.Capacity)>0 ? name.ToString() : "";
     }
-    public static bool ScintillaClass(IntPtr hwnd) {
-        // Scintilla/Notepad++ is an actual native editor HWND, not generic Pane.
-        return ClassName(hwnd).Equals("Scintilla",StringComparison.OrdinalIgnoreCase);
-    }
     public static bool EditorClass(IntPtr hwnd) {
         string kind=ClassName(hwnd);
         return kind.Equals("Edit",StringComparison.OrdinalIgnoreCase)
             || kind.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase)
             || Regex.IsMatch(kind,@"^RichEdit(?:20[AW]|50W|[0-9]+[AW]?)$",RegexOptions.IgnoreCase)
-            || kind.StartsWith("WindowsForms10.RichEdit.",StringComparison.OrdinalIgnoreCase)
-            || ScintillaClass(hwnd);
+            || kind.StartsWith("WindowsForms10.RichEdit.",StringComparison.OrdinalIgnoreCase);
     }
     public static bool ButtonClass(IntPtr hwnd) {
         string kind=ClassName(hwnd);
@@ -78,12 +73,6 @@ public static class CourierNativeEditor {
     }
     public static bool Writable(IntPtr root, IntPtr child) {
         if(!VisibleControl(root,child) || !EditorClass(child)) return false;
-        if(ScintillaClass(child)) {
-            // SCI_GETREADONLY (2140). Scintilla does not use ES_READONLY.
-            IntPtr flag;
-            return SendNumber(child,2140,IntPtr.Zero,IntPtr.Zero,2,350,out flag)!=IntPtr.Zero
-                && flag==IntPtr.Zero;
-        }
         int style=GetWindowLong(child,-16); // GWL_STYLE
         return (style & 0x20)==0 && (style & 0x800)==0; // ES_PASSWORD and ES_READONLY
     }
@@ -129,9 +118,6 @@ public static class CourierNativeEditor {
         StringBuilder text=new StringBuilder((int)n+2);
         IntPtr written;
         if(SendString(hwnd,13,(IntPtr)text.Capacity,text,2,350,out written)==IntPtr.Zero) return null; // WM_GETTEXT
-        // ScintillaWin supports cross-process WM_GETTEXT (Unicode), unlike
-        // SCI_GETTEXT which would dereference an unsafe remote pointer.
-        if(ScintillaClass(hwnd) && written.ToInt64()!=n) return null;
         return text.ToString();
     }
 }
@@ -158,13 +144,14 @@ function Focus-CourierNativeEditor([IntPtr]$root,[IntPtr]$editor){
             [CourierNativeEditor]::FocusedChild($root) -eq $editor)
 }
 
-function Resolve-CourierNativeEditor($window,[IntPtr]$root){
+function Resolve-CourierNativeEditor($window,[IntPtr]$root,[switch]$FocusedOnly){
     if([CourierForegroundInput]::GetForegroundWindow() -ne $root){return $null}
     $candidates=@([CourierNativeEditor]::Children($root,'EDIT'))
     if($candidates.Count -eq 0){return $null}
     $focused=[CourierNativeEditor]::FocusedChild($root)
     $matching=@($candidates | Where-Object {$_ -eq $focused})
     if($matching.Count -eq 1){$editor=[IntPtr]$matching[0]}
+    elseif($FocusedOnly){return $null} # Do not steal focus from a UIA editor.
     elseif($candidates.Count -eq 1){
         $editor=[IntPtr]$candidates[0]
         if(-not (Focus-CourierNativeEditor $root $editor)){return $null}
@@ -172,9 +159,7 @@ function Resolve-CourierNativeEditor($window,[IntPtr]$root){
     }else{return $null} # Never guess between multiple editors.
     if(-not [CourierNativeEditor]::Writable($root,$editor) -or
        [CourierNativeEditor]::FocusedChild($root) -ne $editor){return $null}
-    $script:targetProbe=if([CourierNativeEditor]::ScintillaClass($editor)){
-        'NATIVE_SCINTILLA_VERIFIED'
-    }else{'NATIVE_EDIT_VERIFIED'}
+    $script:targetProbe='NATIVE_EDIT_VERIFIED'
     return @{window=$window;editor=$null;handle=$root;native=$true;
              nativeHwnd=$editor;runtimeId='native';hasValue=$false;hasText=$false}
 }

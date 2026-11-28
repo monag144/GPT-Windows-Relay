@@ -36,6 +36,7 @@ class NativeEditorContract(unittest.TestCase):
         self.assertIn('Equals("Scintilla",StringComparison.OrdinalIgnoreCase)',NATIVE)
         self.assertIn('SendNumber(child,2140',NATIVE)
         self.assertIn('NATIVE_SCINTILLA_VERIFIED',NATIVE)
+        self.assertIn('elseif($FocusedOnly){return $null}',NATIVE)
         self.assertIn('written.ToInt64()!=n',NATIVE)
         self.assertIn('WM_GETTEXT',NATIVE)
         self.assertNotIn('SendNumber(hwnd,2182',NATIVE)

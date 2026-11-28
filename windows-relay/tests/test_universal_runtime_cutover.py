@@ -44,6 +44,27 @@ class UniversalCutoverTests(unittest.TestCase):
         self.assertNotIn("Remove-Item",CUTOVER)
         self.assertNotIn("taskkill",CUTOVER.lower())
 
+    def test_pce20_one_shot_runs_isolated_notepadpp_before_cutover(self):
+        tool=(ROOT/"tools"/"Run-PCE20-OneShot.cmd").read_text(encoding="utf-8")
+        gui=(ROOT/"tools"/"qualify_notepadpp_gui.py").read_text(encoding="utf-8")
+        self.assertIn("git diff --quiet",tool)
+        self.assertIn("git diff --cached --quiet",tool)
+        self.assertIn("git merge --ff-only FETCH_HEAD",tool)
+        self.assertIn("qualify_pr34_from_relay.py",tool)
+        self.assertIn("qualify_notepadpp_gui.py",tool)
+        self.assertLess(tool.index("qualify_notepadpp_gui.py"),
+                        tool.index("Activate-UniversalCourier-PR34.ps1"))
+        self.assertIn("NOTEPADPP_GUI=PASS",gui)
+        self.assertIn("NOTEPADPP_DUPLICATE=PASS",gui)
+        self.assertIn("NOTEPADPP_NONEMPTY=PASS",gui)
+        self.assertIn("-multiInst",gui)
+        self.assertIn("-nosession",gui)
+        self.assertIn("-settingsDir=",gui)
+        self.assertIn("TemporaryDirectory(",gui)
+        self.assertIn("SendMessageTimeoutW",gui)
+        self.assertNotIn("git reset",tool)
+        self.assertNotIn("github.com/actions",tool.lower())
+
     def test_sender_is_based_on_field_category_not_provider_executable(self):
         self.assertIn("function Get-EditorCategory($target)",SENDER)
         self.assertIn("DESTINATION_CATEGORY=",SENDER)

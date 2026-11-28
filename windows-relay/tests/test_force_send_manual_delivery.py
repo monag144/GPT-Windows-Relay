@@ -74,6 +74,45 @@ class ManualForceSendTests(unittest.TestCase):
         self.assertFalse((native.FORCE_SEND_REQUESTS / (rid + ".json")).exists())
         self.assertEqual(native.reconcile_force_send_requests(self.state), 0)
 
+    def test_real_plaintext_output_manual_dispatch_and_no_replay(self):
+        # Unlike mocked dispatch tests, exercise outbox_result, state.claim,
+        # PowerShell invocation contract and receipt reconciliation together.
+        aid="PCE20-REAL-PLAINTEXT-MANUAL-001"
+        self.state.enqueue_text_output(aid,"One harmless test line",
+                                       source="authorized-api")
+        self.state.set_armed(True)
+        patch=mock.patch.object(native,"OUTBOX",native.HOME/"outbox")
+        patch.start()
+        self.addCleanup(patch.stop)
+        with mock.patch.object(native,"runner_active",return_value=True):
+            rid=native.request_force_send(aid,self.hwnd)
+        from types import SimpleNamespace
+        result=SimpleNamespace(returncode=0,
+                               stdout="SENDER_STAGE=TEXT_INSERTION_VERIFIED\nRESULT=TEXT_INSERTED_VERIFIED\n",
+                               stderr="")
+        # Sender is simulated: no Windows GUI or user document touched.
+        with mock.patch.object(native,"current_foreground_hwnd",return_value=self.hwnd), \
+             mock.patch.object(native.shutil,"which",return_value="powershell.exe"), \
+             mock.patch.object(native.subprocess,"run",return_value=result) as send:
+            self.assertEqual(native.reconcile_force_send_requests(self.state),1)
+        self.assertEqual(send.call_count,1)
+        self.assertIn("-ManualForceSend",send.call_args.args[0])
+        self.assertIn("-PlainText",send.call_args.args[0])
+        self.assertEqual(self.receipt(rid)["result"],"TEXT_INSERTED")
+        self.assertEqual(self.state.outbound_lookup(aid)["attempt_count"],1)
+        self.assertEqual(native.reconcile_force_send_requests(self.state),0)
+        self.assertEqual(self.state.outbound_lookup(aid)["phase"],"TEXT_INSERTED")
+
+    def test_relay_exception_receipt_explains_failure_without_body(self):
+        rid=self.request()
+        with mock.patch.object(native,"current_foreground_hwnd",return_value=self.hwnd), \
+             mock.patch.object(native,"deliver",
+                               side_effect=wr.RelayError("outbound wire result unavailable")):
+            self.assertEqual(native.reconcile_force_send_requests(self.state),0)
+        receipt=self.receipt(rid)
+        self.assertEqual(receipt["result"],"REJECTED")
+        self.assertEqual(receipt["reason_code"],"RESULT_FILE_MISSING")
+
     def test_verified_text_insertion_is_reported_from_journal(self):
         rid = self.request()
         def inserted(state, aid, *, manual):

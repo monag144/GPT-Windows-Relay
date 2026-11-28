@@ -175,6 +175,18 @@ class ForegroundResultTests(unittest.TestCase):
         cli = (ROOT / "command_courier.py").read_text(encoding="utf-8")
         self.assertIn('"AWAITING_TEXT_FIELD"', cli)
 
+    def test_manual_force_can_insert_into_nonempty_focused_editor(self):
+        self.assertIn("$manualAppend=($ManualForceSend -and -not $allowSubmit)",SENDER)
+        self.assertIn("Test-ExactlyOneManualInsertion",SENDER)
+        self.assertIn("MANUAL_INSERTION_ONCE_VERIFIED",SENDER)
+        self.assertIn("MANUAL_FOREGROUND_INSERTED_NO_BLIND_SEND",SENDER)
+        self.assertIn("Resolve-CourierNativeEditor $window $hwnd",SENDER)
+        self.assertLess(SENDER.index("$native=Resolve-CourierNativeEditor $window $hwnd"),
+                        SENDER.index("$focused=[System.Windows.Automation.AutomationElement]::FocusedElement"))
+        self.assertIn("if($manualAppend){",SENDER)
+        self.assertIn("Resolve-CourierNativeEditor $window $hwnd -FocusedOnly",SENDER)
+        self.assertIn("Resolve-CourierNativeEditor $null $hwnd -FocusedOnly",SENDER)
+
     def test_app_neutral_editor_cannot_blindly_press_enter_or_run_code(self):
         self.assertIn("Get-ForegroundEditable", SENDER)
         self.assertIn("AutomationElement]::FocusedElement", SENDER)
@@ -309,7 +321,7 @@ class ForegroundResultTests(unittest.TestCase):
         # The old early return rejected that valid target before injection.
         self.assertNotIn("if($null -ne $sendBefore){", SENDER)
         self.assertIn("$allowSubmit=Test-EditorIsCertainlyEmpty $target", SENDER)
-        self.assertIn("if(-not $allowSubmit){", SENDER)
+        self.assertIn("if(-not $allowSubmit -and -not $ManualForceSend){", SENDER)
         self.assertIn("FOREGROUND_EDITOR_NOT_VERIFIABLY_EMPTY", SENDER)
 
     def test_electron_typing_recognized_without_stale_value_pattern(self):

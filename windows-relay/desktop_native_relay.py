@@ -578,8 +578,20 @@ def reconcile_force_send_requests(state: wr.State) -> int:
             processed += 1
         except (OSError, ValueError, RuntimeError, wr.RelayError) as exc:
             raw_code = str(exc)
-            reason_code = (raw_code if re.fullmatch(r"[A-Z0-9_]{3,100}", raw_code)
-                           else type(exc).__name__.upper())
+            known_relay_errors = {
+                "outbound wire result unavailable": "RESULT_FILE_MISSING",
+                "outbound wire result unreadable": "RESULT_FILE_UNREADABLE",
+                "explicit outbound content mismatch": "RESULT_HASH_MISMATCH",
+                "outbound delivery unavailable": "OUTBOUND_RECORD_MISSING",
+                "outbound delivery not claimable": "OUTBOUND_PHASE_CHANGED",
+                "relay disarmed": "JOURNAL_DISARMED",
+                "windows outbound owner required": "OUTBOUND_OWNER_MISMATCH",
+                "outbound result is not submitting": "OUTBOUND_STATE_MISMATCH",
+            }
+            reason_code = known_relay_errors.get(raw_code)
+            if not reason_code:
+                reason_code = (raw_code if re.fullmatch(r"[A-Z0-9_]{3,100}", raw_code)
+                               else type(exc).__name__.upper())
             note("NATIVE_FORCE_SEND=REJECTED", "ERROR=" + reason_code,
                  "REQUEST=" + request_id)
         finally:
