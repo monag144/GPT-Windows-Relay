@@ -70,7 +70,7 @@ class ForceReadTests(unittest.TestCase):
     def test_conflicting_action_identity_is_reported_without_execution(self):
         original=self.expected_result.copy()
         original["id"]=ACTION_ID
-        with mock.patch.object(native,"scan_foreground_action",return_value=(PACKET,"EXACT_ACTION_PACKET")),\\
+        with mock.patch.object(native,"scan_foreground_action",return_value=(PACKET,"EXACT_ACTION_PACKET")),\
              mock.patch.object(native,"execute_with_stop",return_value=original) as execute:
             rid=native.request_force_read(42)
             native.reconcile_force_read_requests(self.state)
