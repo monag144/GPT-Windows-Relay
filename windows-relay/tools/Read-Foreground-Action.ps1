@@ -42,6 +42,41 @@ try {
         Emit-ForceRead 'NO_PACKET' 'FOREGROUND_WINDOW_CHANGED' $null
         exit 0
     }
+    # Native WinForms EDIT controls can expose their contents through WM_GETTEXT
+    # even when the UIA provider hides ValuePattern / TextPattern. Reuse the
+    # already-qualified CourierNativeEditor read-only fallback. Never set focus,
+    # type into a control, use the clipboard, or transmit window text except
+    # inside the single complete tagged action requested by this click.
+    $nativeScanned=0
+    $nativeRead=0
+    $nativeSource=Join-Path $PSScriptRoot 'Courier-NativeEditor.ps1'
+    if(Test-Path -LiteralPath $nativeSource -PathType Leaf){
+        try {
+            . $nativeSource
+            foreach($child in @([CourierNativeEditor]::Children($hwnd,'EDIT'))){
+                if([CourierForceReadWindow]::GetForegroundWindow() -ne $hwnd){
+                    Emit-ForceRead 'NO_PACKET' 'FOREGROUND_WINDOW_CHANGED' $null
+                    exit 0
+                }
+                $nativeScanned++
+                $nativeText=[CourierNativeEditor]::ReadText([IntPtr]$child)
+                if($null -eq $nativeText){continue}
+                $nativeRead++
+                $nativePacket=Pick-CompleteAction ([string]$nativeText)
+                if($null -ne $nativePacket){
+                    if([CourierForceReadWindow]::GetForegroundWindow() -ne $hwnd){
+                        Emit-ForceRead 'NO_PACKET' 'FOREGROUND_WINDOW_CHANGED' $null
+                        exit 0
+                    }
+                    Emit-ForceRead 'FOUND' 'NATIVE_EDIT_WM_GETTEXT' $nativePacket
+                    exit 0
+                }
+            }
+        }catch{
+            # A missing/unsupported native provider is not the end of the read;
+            # UIA stays available to browser/WebView text and document controls.
+        }
+    }
     $root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if($null -eq $root) {
         Emit-ForceRead 'NO_PACKET' 'UIA_WINDOW_UNAVAILABLE' $null
@@ -100,7 +135,7 @@ try {
         exit 0
     }
     if($null -eq $packet) {
-        Emit-ForceRead 'NO_PACKET' 'VISIBLE_ACTION_PACKET_NOT_FOUND' $null
+        Emit-ForceRead 'NO_PACKET' ('VISIBLE_ACTION_PACKET_NOT_FOUND_NATIVE_'+$nativeScanned+'_'+$nativeRead+'_UIA_'+$visited) $null
         exit 0
     }
     Emit-ForceRead 'FOUND' 'EXACT_ACTION_PACKET' $packet

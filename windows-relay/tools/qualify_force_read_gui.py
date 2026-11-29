@@ -138,6 +138,8 @@ def main():
                 if not ok or not untouched:
                     print(name+"=FAIL; CAPTURE="+str(result.get("status") if
                           isinstance(result,dict) else "UNKNOWN")+
+                          "; REASON="+str(result.get("reason") if
+                          isinstance(result,dict) else "BAD_RECEIPT")+
                           "; EDITOR_UNCHANGED="+str(untouched),flush=True)
                     return 1
                 passed+=1
