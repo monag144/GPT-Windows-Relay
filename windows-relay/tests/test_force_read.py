@@ -147,6 +147,22 @@ class ForceReadTests(unittest.TestCase):
         self.assertNotIn("SendInput",sender)
         self.assertNotIn("SetForegroundWindow",sender)
 
+    def test_preview_release_requires_qualification_and_preserves_auto_send_off(self):
+        release=(ROOT/"tools"/"Run-PCE21-ForceRead-Live.cmd").read_text(encoding="utf-8")
+        activation=(ROOT/"tools"/"Activate-ForceRead-PR35.ps1").read_text(encoding="utf-8")
+        self.assertIn("Run-PCE21-ForceRead-Qual.cmd",release)
+        self.assertIn("BLOCKED_ACCEPTANCE_NO_RESTART",release)
+        self.assertIn("Activate-ForceRead-PR35.ps1",release)
+        self.assertIn("NOT_ISOLATED_PR35_WORKTREE",activation)
+        self.assertIn("SOURCE_HEAD_MISMATCH",activation)
+        self.assertIn("NATIVE_COMMAND_INFLIGHT_REFUSE_RESTART",activation)
+        self.assertIn("OLD_NATIVE_STOPPED=TRUE",activation)
+        self.assertIn("NEW_NATIVE_SOURCE_HASH=",activation)
+        self.assertIn("NEW_CANONICAL_HUD_COUNT=1",activation)
+        self.assertIn("AUTO_SEND=OFF",activation)
+        self.assertNotIn("[switch]$EnableAutoSend",activation)
+        self.assertIn("PCE21_FORCE_READ_PREVIEW=ACTIVATED",activation)
+
     @unittest.skipUnless(os.name=="nt" and shutil.which("powershell.exe"),
                          "PowerShell AST parse requires Windows")
     def test_foreground_uia_scanner_powershell_ast(self):
