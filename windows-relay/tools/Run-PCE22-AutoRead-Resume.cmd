@@ -2,7 +2,7 @@
 rem PCE22 fast resume. REUSE existing PR36; no worktree creation or deletion.
 rem Check only AUTO READ unit/real-window acceptance, then switch the singleton.
 setlocal EnableExtensions
-for %%I in ("%~dp0..\\..") do set "ROOT=%%~fI"
+for %%I in ("%~dp0..\..") do set "ROOT=%%~fI"
 if /I not "%ROOT:~-5%"==" PR36" (
   echo PCE22_RESUME=NOT_PR36_WORKTREE
   exit /b 2
