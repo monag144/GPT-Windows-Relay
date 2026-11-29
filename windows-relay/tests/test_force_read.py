@@ -1,0 +1,139 @@
+"""PCE21 operator FORCE READ: native singleton, UIA receipt and no replay."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+import desktop_native_relay as native
+import windows_relay as wr
+
+ACTION_ID="PCE21-MANUAL-READ-CANARY-001"
+PACKET=('[GPT_WINDOWS_ACTION]\n'
+        +json.dumps({"version":1,"platform":"windows","id":ACTION_ID,
+                     "session":"katana.native","action":"EXEC","shell":"python",
+                     "command":"print('pce21 canary')","timeout":20})
+        +'\n[/GPT_WINDOWS_ACTION]')
+
+class ForceReadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix="pce21-force-read-unit-")
+        self.addCleanup(self.temp.cleanup)
+        home=Path(self.temp.name)
+        self.patches=(
+            mock.patch.object(native,"CONFIG",home/"desktop-control.json"),
+            mock.patch.object(native,"STATUS",home/"runtime-status.json"),
+            mock.patch.object(native,"FORCE_READ_REQUESTS",home/"force-read-requests"),
+            mock.patch.object(native,"FORCE_READ_RECEIPTS",home/"force-read-receipts"),
+            mock.patch.object(native,"runner_active",return_value=True),
+            mock.patch.object(native,"current_foreground_hwnd",return_value=42),
+        )
+        for patch in self.patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        native.CONFIG.write_text(json.dumps({
+            "version":1,"armed":True,"off":False,"auto_send":False,
+            "trust_visible_desktop_packets":False
+        }),encoding="utf-8")
+        self.state=wr.State(home/"state.json")
+        self.expected_result={
+            "version":1,"platform":"windows","id":ACTION_ID,
+            "session":"katana.native","action":"EXEC","shell":"python",
+            "status":"OK","exit_code":0,"cwd":str(home),
+            "started_at":wr.now(),"finished_at":wr.now(),
+            "duration_ms":1,"stdout":"pce21 canary","stderr":""
+        }
+
+    def receipt(self,request_id):
+        return json.loads((native.FORCE_READ_RECEIPTS/(request_id+".json")).read_text(encoding="utf-8"))
+
+    def test_operator_click_executes_once_then_duplicate_is_suppressed(self):
+        with mock.patch.object(native,"scan_foreground_action",return_value=(PACKET,"EXACT_ACTION_PACKET")) as scan,\
+             mock.patch.object(native,"execute_with_stop",return_value=self.expected_result) as execute:
+            first=native.request_force_read(42)
+            self.assertEqual(native.reconcile_force_read_requests(self.state),1)
+            self.assertEqual(self.receipt(first)["result"],"EXECUTED")
+            self.assertEqual(self.state.outbound_lookup(ACTION_ID)["phase"],"READY")
+            second=native.request_force_read(42)
+            self.assertEqual(native.reconcile_force_read_requests(self.state),1)
+            self.assertEqual(self.receipt(second)["result"],"DUPLICATE_SUPPRESSED")
+            scan.assert_called()
+            execute.assert_called_once()
+
+    def test_no_packet_does_not_invoke_executor(self):
+        with mock.patch.object(native,"scan_foreground_action",
+                               return_value=(None,"VISIBLE_ACTION_PACKET_NOT_FOUND")),\
+             mock.patch.object(native,"execute_with_stop") as execute:
+            request=native.request_force_read(42)
+            native.reconcile_force_read_requests(self.state)
+            self.assertEqual(self.receipt(request)["result"],"NO_PACKET")
+            self.assertEqual(self.receipt(request)["reason_code"],
+                             "VISIBLE_ACTION_PACKET_NOT_FOUND")
+            execute.assert_not_called()
+
+    def test_foreground_change_rejects_without_scanning(self):
+        with mock.patch.object(native,"current_foreground_hwnd",return_value=55),\
+             mock.patch.object(native,"scan_foreground_action") as scan:
+            request=native.request_force_read(42)
+            native.reconcile_force_read_requests(self.state)
+            self.assertEqual(self.receipt(request)["result"],"FOREGROUND_CHANGED")
+            scan.assert_not_called()
+
+    def test_plain_unframed_code_never_executes(self):
+        with mock.patch.object(native,"scan_foreground_action",
+                               return_value=("print('not framed')","EXACT_ACTION_PACKET")),\
+             mock.patch.object(native,"execute_with_stop") as execute:
+            request=native.request_force_read(42)
+            native.reconcile_force_read_requests(self.state)
+            self.assertEqual(self.receipt(request)["result"],"REJECTED")
+            execute.assert_not_called()
+
+    def test_request_is_claimed_and_not_reprocessed_after_crash(self):
+        with mock.patch.object(native,"scan_foreground_action",
+                               return_value=(PACKET,"EXACT_ACTION_PACKET")),\
+             mock.patch.object(native,"process_packet",side_effect=RuntimeError("forced crash")) as run:
+            request=native.request_force_read(42)
+            self.assertEqual(native.reconcile_force_read_requests(self.state),1)
+            self.assertEqual(native.reconcile_force_read_requests(self.state),0)
+            self.assertEqual(self.receipt(request)["result"],"REJECTED")
+            run.assert_called_once()
+
+    def test_button_wiring_and_receiver_have_unique_definitions(self):
+        hud=(ROOT/"hud.py").read_text(encoding="utf-8")
+        sender=(ROOT/"tools"/"Read-Foreground-Action.ps1").read_text(encoding="utf-8")
+        native_source=(ROOT/"desktop_native_relay.py").read_text(encoding="utf-8")
+        self.assertIn('text="FORCE READ"',hud)
+        self.assertIn('force_read_btn.configure(command=force_read_selected)',hud)
+        self.assertIn('native.request_force_read(hwnd)',hud)
+        self.assertEqual(native_source.count("def request_force_read("),1)
+        self.assertEqual(native_source.count("def reconcile_force_read_requests("),1)
+        self.assertIn("process_packet(packet, state)",native_source)
+        self.assertIn("IsPassword",sender)
+        self.assertIn("GetForegroundWindow()",sender)
+        self.assertNotIn("SendInput",sender)
+        self.assertNotIn("SetForegroundWindow",sender)
+
+    @unittest.skipUnless(os.name=="nt" and shutil.which("powershell.exe"),
+                         "PowerShell AST parse requires Windows")
+    def test_foreground_uia_scanner_powershell_ast(self):
+        path=str(ROOT/"tools"/"Read-Foreground-Action.ps1").replace("'","''")
+        command=("$t=$null;$e=$null;"
+                 "[void][System.Management.Automation.Language.Parser]::"
+                 "ParseFile('"+path+"',[ref]$t,[ref]$e);"
+                 "if($e.Count){$e|ForEach-Object{Write-Output $_.Message};exit 1};"
+                 "Write-Output 'PCE21_AST_OK'")
+        p=subprocess.run(["powershell.exe","-NoProfile","-Command",command],
+                         capture_output=True,text=True,timeout=20)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn("PCE21_AST_OK",p.stdout)
+
+
+if __name__=="__main__":
+    unittest.main()
