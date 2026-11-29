@@ -14,8 +14,7 @@ git rev-parse --is-inside-work-tree >nul 2>nul || (
 )
 git diff --quiet || exit /b 2
 git diff --cached --quiet || exit /b 2
-git fetch --quiet origin feature/pce22-auto-read-20261128 || exit /b 2
-git merge --ff-only FETCH_HEAD || exit /b 2
+rem Source was fast-forwarded once by the invoking CMD command.
 for /f "delims=" %%H in ('git rev-parse HEAD') do set "EXPECTED=%%H"
 echo PCE22_RESUME_SOURCE=%EXPECTED%
 python -m py_compile windows-relay\desktop_native_relay.py windows-relay\hud.py windows-relay\tests\test_auto_read.py windows-relay\tools\qualify_auto_read_gui.py
