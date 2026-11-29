@@ -130,6 +130,22 @@ class AutoReadTests(unittest.TestCase):
         self.assertIsNone(report["last_delivery_error"])
         self.assertEqual(report["last_action"],ACTION_ID)
 
+    def test_fast_resume_reuses_existing_worktree_without_duplicate_tests(self):
+        run=(ROOT/"tools"/"Run-PCE22-AutoRead-Resume.cmd").read_text(encoding="utf-8")
+        activation=(ROOT/"tools"/"Activate-AutoRead-Fast-PR36.ps1").read_text(encoding="utf-8")
+        self.assertIn("EXISTING_DIRECTORY_IS_NOT_A_GIT_WORKTREE",run)
+        self.assertIn("git merge --ff-only FETCH_HEAD",run)
+        self.assertIn("test_auto_read.py",run)
+        self.assertIn("qualify_auto_read_gui.py",run)
+        self.assertNotIn("Run-PCE22-AutoRead-Qual.cmd",run)
+        self.assertIn("Activate-AutoRead-Fast-PR36.ps1",run)
+        self.assertNotIn("qualification-pr36.json",activation)
+        self.assertIn("SOURCE_HEAD_MISMATCH",activation)
+        self.assertIn("NEW_NATIVE_SOURCE_HASH=",activation)
+        self.assertIn("auto-read-off",activation)
+        self.assertIn("auto-send-off",activation)
+        self.assertIn("NATIVE_COMMAND_INFLIGHT_REFUSE_RESTART",activation)
+
     def test_hud_auto_read_is_stacked_above_auto_send(self):
         hud=(ROOT/"hud.py").read_text(encoding="utf-8")
         source=(ROOT/"desktop_native_relay.py").read_text(encoding="utf-8")
