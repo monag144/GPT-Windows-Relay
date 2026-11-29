@@ -29,11 +29,21 @@ internal sealed class UniversalCourierFixture : Form
         MinimizeBox = false;
         editor = new TextBox();
         editor.SetBounds(16,16,690,28);
+        if (!button && title.StartsWith("PCE21 FORCE READ "))
+        {
+            // The manual scan test sees a real displayed multiline WinForms
+            // editor, not a mocked packet or clipboard-only test.
+            Height = 280;
+            editor.Multiline = true;
+            editor.WordWrap = false;
+            editor.ScrollBars = ScrollBars.Vertical;
+            editor.SetBounds(16,16,690,180);
+        }
         editor.AccessibleName = "Courier qualification input";
         editor.Text = initial;
         Controls.Add(editor);
         posted = new Label();
-        posted.SetBounds(16,100,690,28);
+        posted.SetBounds(16,title.StartsWith("PCE21 FORCE READ ")?210:100,690,28);
         Controls.Add(posted);
         if (withSend)
         {
