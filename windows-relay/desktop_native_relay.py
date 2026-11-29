@@ -568,7 +568,10 @@ def reconcile_force_read_requests(state: wr.State) -> int:
                     if current_foreground_hwnd() != hwnd:
                         outcome = "FOREGROUND_CHANGED"
                     elif state.lookup(action.id):
-                        outcome = "DUPLICATE_SUPPRESSED"
+                        prior = state.lookup(action.id)
+                        outcome = ("DUPLICATE_SUPPRESSED" if
+                                   prior.get("payload_hash") == action.hash
+                                   else "ID_COLLISION")
                     else:
                         # No second executor or replay path. The normal durable
                         # journal reserves the action before its first execution.

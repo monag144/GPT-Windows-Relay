@@ -58,7 +58,7 @@ try {
             Emit-ForceRead 'NO_PACKET' 'FOREGROUND_WINDOW_CHANGED' $null
             exit 0
         }
-        $node=$nodes.Item($i)
+        $node=$nodes[$i]
         try {
             if($node.Current.IsOffscreen -or -not $node.Current.IsEnabled -or
                $node.Current.IsPassword) {continue}
