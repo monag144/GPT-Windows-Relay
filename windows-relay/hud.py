@@ -164,7 +164,10 @@ def native_snapshot():
         # Historical sender receipt is held; file/API routes
         # remain READY. Keep the held receipt visible in the secondary line.
         title='READY'
-    elif phase in ('ERROR','DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked: title='STALLED'
+    elif phase=='ERROR': title='STALLED'
+    elif phase in ('DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked:
+        # Output delivery can be held while the native reader/executor is live.
+        title='READY'
     else: title='READY'
     state=read_json(native.STATE,{})
     detail,active=action_detail(state)
@@ -200,7 +203,7 @@ def native_snapshot():
     if result=='SEND_PENDING' and delivery_phase=='SEND_PENDING':
         phase_line='CHAT SEND PENDING • saved draft awaiting verified send-only retry'
     elif delivery_blocked:
-        phase_line='COURIER OUTBOX HELD • '+delivery_error[:70]
+        phase_line='SEND HELD • READ READY • '+delivery_error[:50]
     elif result=='FORCE_CLEAR_COMPLETE' and not force_send_action:
         # Retain the terminal force-clear receipt over generic idle/empty status.
         phase_line='FORCE CLEAR COMPLETE • no unsent result available'

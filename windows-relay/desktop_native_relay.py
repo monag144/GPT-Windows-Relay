@@ -308,13 +308,17 @@ def process_packet(packet: str, state: wr.State):
     # restart never reruns actions that were already reserved.
     state.reserve(action)
     note("NATIVE_ACTION_EXECUTE=" + action.id, "SHELL=" + action.shell)
-    status_update(phase="EXECUTING", last_action=action.id)
+    # A prior output-transport failure does not stop future command intake.
+    # The durable outbox retains the held record; clear only stale HUD status.
+    status_update(phase="EXECUTING", last_action=action.id,
+                  delivery_blocked=False, last_delivery_error=None)
     result = execute_with_stop(action)
     saved_path = wr.save_full_result(state, result)
     presented = wr.present_result(action, result, saved_path)
     state.mark(action, presented)
     note("NATIVE_ACTION_RESULT=" + action.id, "STATUS=" + result["status"])
-    status_update(phase="RESULT_READY", last_result=result["status"])
+    status_update(phase="RESULT_READY", last_result=result["status"],
+                  delivery_blocked=False, last_delivery_error=None)
 
 
 def queue_explicit_output(text: str, *, source: str = "explicit-file", aid: str | None = None) -> str:

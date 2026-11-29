@@ -115,6 +115,21 @@ class AutoReadTests(unittest.TestCase):
         self.assertIn("PCE22_AUTO_READ_GUI=PASS; REAL_UI_CAPTURE=TRUE",release)
         self.assertIn("PCE21_FORCE_READ_GUI=PASS; CASES_PASSED=2/2",release)
 
+    def test_successful_new_read_clears_old_sender_failure_status(self):
+        native.update_control("auto-read-on")
+        native.status_update(phase="DELIVERY_BLOCKED",
+                             delivery_blocked=True,
+                             last_delivery_error="FOREGROUND_INSERTION_NOT_VERIFIED")
+        with mock.patch.object(native,"scan_foreground_action",
+                               return_value=(PACKET,"EXACT_ACTION_PACKET")), \
+             mock.patch.object(native,"execute_with_stop",
+                               return_value=self.expected_result):
+            self.assertEqual(native.auto_read_foreground_once(self.state),"EXECUTED")
+        report=native.get_status()
+        self.assertFalse(report["delivery_blocked"])
+        self.assertIsNone(report["last_delivery_error"])
+        self.assertEqual(report["last_action"],ACTION_ID)
+
     def test_hud_auto_read_is_stacked_above_auto_send(self):
         hud=(ROOT/"hud.py").read_text(encoding="utf-8")
         source=(ROOT/"desktop_native_relay.py").read_text(encoding="utf-8")
