@@ -39,23 +39,36 @@ if(Test-Path -LiteralPath $stateFile){
 }
 Write-Output ('QUALIFIED_HEAD='+$gitHead)
 Write-Output 'RESTART_PLAN=STOP_NATIVE_RELOAD_ORIGINAL_HUD_START_NATIVE_VERIFY_HASH'
-# Collect stderr inside Python rather than letting Windows PowerShell 5.1
-# convert unittest progress on stderr into a terminating NativeCommandError.
-# This entire qualification stage MUST complete before any stop/restart.
-$verify=Join-Path $project 'windows-relay\tools\verify_universal_courier_release.py'
-if(-not(Test-Path -LiteralPath $verify -PathType Leaf)){
-    throw 'OFFLINE_VERIFICATION_HELPER_MISSING_NO_RESTART'
+# The one-shot launcher has already qualified every suite and GUI case.
+# A fresh source-bound receipt makes running the HTTP tests twice unnecessary.
+$proofPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\qualification-pr35.json'
+if(-not(Test-Path -LiteralPath $proofPath -PathType Leaf)){
+    throw 'PCE21_QUALIFICATION_PROOF_MISSING_NO_RESTART'
 }
-$testReport=@(& $python -B $verify)
-$testExit=$LASTEXITCODE
-foreach($line in $testReport){Write-Output $line}
-if($testExit -ne 0){
-    throw ('OFFLINE_SUITES_FAILED_NO_RESTART_EXIT='+$testExit)
+$proof=Get-Content -LiteralPath $proofPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if($proof.version -ne 1 -or $proof.status -cne 'PASS' -or
+   $proof.source_head -cne $ExpectedCommit -or $proof.worktree -ne $project){
+    throw 'PCE21_QUALIFICATION_PROOF_SOURCE_MISMATCH_NO_RESTART'
 }
-if($testReport -notcontains 'OFFLINE_QUALIFICATION=PASS'){
-    throw 'OFFLINE_TEST_RECEIPT_MISSING_NO_RESTART'
+$age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$proof.completed_epoch
+if($age -lt 0 -or $age -gt 600){
+    throw 'PCE21_QUALIFICATION_PROOF_EXPIRED_NO_RESTART'
 }
-Write-Output 'OFFLINE_SUITES=PASS'
+$sourceBindings=@(
+    @{path=$native; expected=$proof.native_sha256},
+    @{path=$hud; expected=$proof.hud_sha256},
+    @{path=(Join-Path $nativeTools 'tools\Read-Foreground-Action.ps1'); expected=$proof.reader_sha256}
+)
+foreach($binding in $sourceBindings){
+    $actual=(Get-FileHash -LiteralPath $binding.path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if($actual -cne [string]$binding.expected){
+        throw 'PCE21_QUALIFICATION_PROOF_FILE_MISMATCH_NO_RESTART'
+    }
+}
+Write-Output 'PCE21_QUALIFICATION_PROOF=PASS_FRESH_SOURCE_MATCH'
+# Consumed BEFORE side effects, prohibiting retry without fresh qualification.
+Remove-Item -LiteralPath $proofPath -Force -ErrorAction Stop
+Write-Output 'PCE21_QUALIFICATION_PROOF=CONSUMED'
 # First disable automatic sending, then stop the old singleton gracefully.
 & $python -B $native auto-send-off | Out-Null
 & $python -B $native off | Out-Null
