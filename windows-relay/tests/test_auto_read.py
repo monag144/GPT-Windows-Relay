@@ -109,6 +109,12 @@ class AutoReadTests(unittest.TestCase):
         scan.assert_not_called()
         self.assertFalse(native.configuration()["auto_send"])
 
+    def test_release_requires_real_auto_read_gui_smoke(self):
+        release=(ROOT/"tools"/"qualify_auto_read_release.py").read_text(encoding="utf-8")
+        self.assertIn("qualify_auto_read_gui.py",release)
+        self.assertIn("PCE22_AUTO_READ_GUI=PASS; REAL_UI_CAPTURE=TRUE",release)
+        self.assertIn("PCE21_FORCE_READ_GUI=PASS; CASES_PASSED=2/2",release)
+
     def test_hud_auto_read_is_stacked_above_auto_send(self):
         hud=(ROOT/"hud.py").read_text(encoding="utf-8")
         source=(ROOT/"desktop_native_relay.py").read_text(encoding="utf-8")

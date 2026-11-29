@@ -78,6 +78,7 @@ def main():
              ROOT/"windows-relay"/"tests"/"test_force_read.py",
              ROOT/"windows-relay"/"tests"/"test_auto_read.py",
              ROOT/"windows-relay"/"tools"/"qualify_force_read_gui.py",
+             ROOT/"windows-relay"/"tools"/"qualify_auto_read_gui.py",
              ROOT/"windows-relay"/"tools"/"qualify_auto_read_release.py"]
     good=run("PY_COMPILE",[sys.executable,"-m","py_compile",*map(str,checked)],timeout=35)
     if good:
@@ -96,7 +97,10 @@ def main():
                  timeout=220,marker="NOTEPADPP_GUI=PASS")
     if good:
         good=run("FORCE_READ_GUI",[sys.executable,"windows-relay/tools/qualify_force_read_gui.py"],
-                 timeout=160,marker="PCE22_FORCE_READ_GUI=PASS; CASES_PASSED=2/2")
+                 timeout=160,marker="PCE21_FORCE_READ_GUI=PASS; CASES_PASSED=2/2")
+    if good:
+        good=run("AUTO_READ_GUI",[sys.executable,"windows-relay/tools/qualify_auto_read_gui.py"],
+                 timeout=180,marker="PCE22_AUTO_READ_GUI=PASS; REAL_UI_CAPTURE=TRUE; MOCKED_EXECUTION_ONCE=TRUE; AUTO_SEND=OFF")
     main_unchanged=git("rev-parse","HEAD",cwd=MAIN)==main_before
     source_unchanged=(git("rev-parse","HEAD")==ns.expected and
                       not git("status","--porcelain","--untracked-files=no"))
