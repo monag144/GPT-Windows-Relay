@@ -10,7 +10,7 @@ A=Path(os.environ.get("APPDATA",Path.home()))/"GPTWindowsRelay"
 L=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"GPTWindowsRelay"
 POS=A/"hud-settings.json"
 HUD_LAYOUT_VERSION=3
-W,COMPACT_H,EXPANDED_H=560,184,386
+W,COMPACT_H,EXPANDED_H=560,210,412
 BG="#202124"; PANEL="#202124"; FG="#f1f3f4"; MUTED="#bdc1c6"; GOOD="#8ab4f8"; WARN="#fdd663"; BAD="#f28b82"; BORDER="#5f6368"
 
 def read_json(p,d):
@@ -164,7 +164,10 @@ def native_snapshot():
         # Historical sender receipt is held; file/API routes
         # remain READY. Keep the held receipt visible in the secondary line.
         title='READY'
-    elif phase in ('ERROR','DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked: title='STALLED'
+    elif phase=='ERROR': title='STALLED'
+    elif phase in ('DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked:
+        # Output delivery can be held while the native reader/executor is live.
+        title='READY'
     else: title='READY'
     state=read_json(native.STATE,{})
     detail,active=action_detail(state)
@@ -200,7 +203,7 @@ def native_snapshot():
     if result=='SEND_PENDING' and delivery_phase=='SEND_PENDING':
         phase_line='CHAT SEND PENDING • saved draft awaiting verified send-only retry'
     elif delivery_blocked:
-        phase_line='COURIER OUTBOX HELD • '+delivery_error[:70]
+        phase_line='SEND HELD • READ READY • '+delivery_error[:50]
     elif result=='FORCE_CLEAR_COMPLETE' and not force_send_action:
         # Retain the terminal force-clear receipt over generic idle/empty status.
         phase_line='FORCE CLEAR COMPLETE • no unsent result available'
@@ -232,6 +235,8 @@ def native_snapshot():
         'action':'CURRENT '+aid if phase=='EXECUTING' else 'LAST '+aid,
         'preview':cmd,'exact':exact,'conversation_lock_enabled':None,'native_mode':True,
         'auto_send':bool(report.get('auto_send')),
+        'auto_read':bool(report.get('auto_read')),
+        'auto_read_last_result':report.get('auto_read_last_result'),
         'native_armed':armed, 'native_off':off, 'native_phase':phase,
         'native_delivery_phase':delivery_phase,
         'force_send_action':force_send_action,
@@ -327,6 +332,17 @@ def native_auto_send(enabled):
     python=Path(sys.executable)
     if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
     action='auto-send-on' if enabled else 'auto-send-off'
+    flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
+    subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
+                     cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+
+def native_auto_read(enabled):
+    """Change the foreground capture policy without changing Auto Send."""
+    import desktop_native_relay as native
+    python=Path(sys.executable)
+    if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
+    action='auto-read-on' if enabled else 'auto-read-off'
     flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
     subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
                      cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
@@ -622,10 +638,17 @@ def run_ui():
                      activebackground="#137333",activeforeground=FG,bd=0,highlightthickness=0,
                      padx=17,pady=2,cursor="hand2")
     go_btn.pack(side="right",padx=(5,0))
-    auto_send_btn=tk.Button(footer,text="Auto Send: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
+    # Stack independent AUTO READ above AUTO SEND so no second HUD is needed.
+    auto_policy=tk.Frame(footer,bg=PANEL)
+    auto_policy.pack(side="right")
+    auto_read_btn=tk.Button(auto_policy,text="Auto Read: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
                             activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
                             padx=6,pady=1,cursor="hand2")
-    auto_send_btn.pack(side="right")
+    auto_read_btn.pack(side="top",fill="x",pady=(0,2))
+    auto_send_btn=tk.Button(auto_policy,text="Auto Send: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
+                            activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
+                            padx=6,pady=1,cursor="hand2")
+    auto_send_btn.pack(side="top",fill="x")
     force_read_btn=tk.Button(footer,text="FORCE READ",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
                              activebackground="#1967d2",activeforeground=FG,bd=0,
                              highlightthickness=0,padx=7,pady=1,cursor="hand2")
@@ -989,6 +1012,10 @@ def run_ui():
         if not native_mode():return
         native_auto_send(not bool(auto_send_btn.cget('text')=='Auto Send: ON'))
     auto_send_btn.configure(command=toggle_auto_send)
+    def toggle_auto_read():
+        if not native_mode():return
+        native_auto_read(not bool(auto_read_btn.cget('text')=='Auto Read: ON'))
+    auto_read_btn.configure(command=toggle_auto_read)
 
     colors={"OFFLINE":BAD,"DISCONNECTED":BAD,"KILL FAILED":BAD,"KILLING RELAY":BAD,"KILLING HUD":BAD,"OFF":MUTED,"STOPPED":WARN,"STALLED":BAD,"RECOVERING":WARN,"APPROVAL REQUIRED":BAD,"RECOVERY ADVICE":WARN,"RECOVERY INVALID":BAD,"WAITING":WARN,"WAITING FOR GPT TURN END":WARN,"DELIVERING":WARN,"RESULT READY":WARN,"STARTING":WARN,"DISCOVERED":WARN,"REPLAY SUPPRESSED":WARN,"RUNNING":GOOD,"READY":GOOD,"PAUSED":WARN}
     def refresh():
@@ -1117,6 +1144,12 @@ def run_ui():
                              bg="#188038" if armed and not snap.get("native_off") else "#3c4043",
                              activebackground="#137333")
             enabled=bool(snap.get('auto_send'))
+            reading_auto=bool(snap.get('auto_read'))
+            auto_read_btn.configure(text='Auto Read: ON' if reading_auto else 'Auto Read: OFF',
+                                    bg='#137333' if reading_auto else '#7f1d1d',
+                                    activebackground='#188038' if reading_auto else '#991b1b',
+                                    state='normal' if snap['online'] and armed
+                                          and not snap.get('native_off') else 'disabled')
             debug_test_btn.configure(
                 state="normal" if not debug_state["busy"] and armed and snap["online"]
                                   and not snap.get("native_off") and enabled else "disabled")
@@ -1171,6 +1204,7 @@ def run_ui():
         go_btn.configure(text="GO",state="disabled",bg="#3c4043")
         startup_check.configure(state='disabled')
         settings_startup_check.configure(state='disabled')
+        auto_read_btn.configure(text='Auto Read: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         auto_send_btn.configure(text='Auto Send: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         force_clear_btn.configure(text="FORCE CLEAR",state='disabled')
         force_read_btn.configure(state='disabled')

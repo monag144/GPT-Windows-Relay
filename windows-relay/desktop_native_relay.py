@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Universal Command Courier: operator-supplied output, foreground-field delivery.
 
-No unattended third-party conversation scanning occurs in the native runner.
-PCE21 FORCE READ accepts one operator-requested foreground UIA capture only;
-all action execution uses the existing persistent exactly-once journal.
+PCE21 supports operator-requested foreground UIA FORCE READ. PCE22 adds an
+explicit AUTO READ toggle to scan the selected foreground UI with the same
+scanner and existing persistent exactly-once journal. Auto Send is independent.
 """
 from __future__ import annotations
 import argparse
@@ -67,16 +67,23 @@ def configuration() -> dict:
     if not CONFIG.exists():
         # The operator explicitly requested persistent native arming.
         write_json(CONFIG, {"version": 1, "armed": True, "off": False,
-                            "auto_send": False,
+                            "auto_send": False, "auto_read": False,
                             "trust_visible_desktop_packets": False})
     data = json.loads(CONFIG.read_text(encoding="utf-8"))
     # Add the HUD policy flag without invalidating an existing native install.
+    changed = False
     if "auto_send" not in data:
         data["auto_send"] = False
+        changed = True
+    if "auto_read" not in data:
+        data["auto_read"] = False
+        changed = True
+    if changed:
         write_json(CONFIG, data)
     if (data.get("version") != 1 or type(data.get("armed")) is not bool
             or type(data.get("off")) is not bool
             or type(data.get("auto_send")) is not bool
+            or type(data.get("auto_read")) is not bool
             or type(data.get("trust_visible_desktop_packets")) is not bool):
         raise RuntimeError("DESKTOP_CONFIG_INVALID")
     return data
@@ -94,6 +101,10 @@ def update_control(command: str) -> dict:
         control["auto_send"] = True
     elif command == "auto-send-off":
         control["auto_send"] = False
+    elif command == "auto-read-on":
+        control["auto_read"] = True
+    elif command == "auto-read-off":
+        control["auto_read"] = False
     else:
         raise ValueError(command)
     write_json(CONFIG, control)
@@ -214,6 +225,9 @@ def get_status() -> dict:
         "native_running": runner_active(),
         "native_off": cfg["off"],
         "auto_send": cfg["auto_send"],
+        "auto_read": cfg["auto_read"],
+        "auto_read_last_result": live.get("auto_read_last_result"),
+        "auto_read_last_action": live.get("auto_read_last_action"),
         "explicit_output_requests_pending": queued_intake,
         "pid": live.get("pid"),
         "heartbeat_utc": live.get("updated_utc"),
@@ -294,13 +308,17 @@ def process_packet(packet: str, state: wr.State):
     # restart never reruns actions that were already reserved.
     state.reserve(action)
     note("NATIVE_ACTION_EXECUTE=" + action.id, "SHELL=" + action.shell)
-    status_update(phase="EXECUTING", last_action=action.id)
+    # A prior output-transport failure does not stop future command intake.
+    # The durable outbox retains the held record; clear only stale HUD status.
+    status_update(phase="EXECUTING", last_action=action.id,
+                  delivery_blocked=False, last_delivery_error=None)
     result = execute_with_stop(action)
     saved_path = wr.save_full_result(state, result)
     presented = wr.present_result(action, result, saved_path)
     state.mark(action, presented)
     note("NATIVE_ACTION_RESULT=" + action.id, "STATUS=" + result["status"])
-    status_update(phase="RESULT_READY", last_result=result["status"])
+    status_update(phase="RESULT_READY", last_result=result["status"],
+                  delivery_blocked=False, last_delivery_error=None)
 
 
 def queue_explicit_output(text: str, *, source: str = "explicit-file", aid: str | None = None) -> str:
@@ -596,6 +614,44 @@ def reconcile_force_read_requests(state: wr.State) -> int:
                 claimed.unlink()
             count += 1
     return count
+
+
+def auto_read_foreground_once(state: wr.State) -> str:
+    """One AUTO READ tick. Shares PCE21's foreground scanner and journal owner."""
+    cfg = configuration()
+    if not cfg["armed"] or cfg["off"] or not cfg["auto_read"]:
+        return "DISABLED"
+    hwnd = current_foreground_hwnd()
+    if not hwnd:
+        return "NO_FOREGROUND"
+    try:
+        packet, reason = scan_foreground_action(hwnd)
+        if packet is None:
+            return "NO_PACKET"
+        action = wr.extract(packet)
+        # The focused application and operator switch must still match once
+        # the potentially slow UI Automation subprocess returns.
+        if (current_foreground_hwnd() != hwnd or stop_requested()
+                or not configuration()["auto_read"]):
+            return "FOREGROUND_CHANGED"
+        prior = state.lookup(action.id)
+        if prior:
+            return ("DUPLICATE_SUPPRESSED" if
+                    prior.get("payload_hash") == action.hash else "ID_COLLISION")
+        # No second executor or journal: the normal engine reserves and saves.
+        process_packet(packet, state)
+        outcome = "EXECUTED" if state.lookup(action.id) else "NOT_EXECUTED"
+        status_update(auto_read_last_result=outcome,
+                      auto_read_last_action=action.id)
+        note("NATIVE_AUTO_READ="+outcome,"ACTION="+action.id)
+        return outcome
+    except (OSError, ValueError, RuntimeError, wr.RelayError,
+            subprocess.TimeoutExpired, json.JSONDecodeError,
+            wr.PacketError) as exc:
+        note("NATIVE_AUTO_READ=REJECTED","ERROR="+type(exc).__name__)
+        status_update(auto_read_last_result="REJECTED",
+                      auto_read_last_action=None)
+        return "REJECTED"
 
 
 def request_force_send(aid: str, foreground_hwnd: int) -> str:
@@ -1131,14 +1187,15 @@ def runner():
             state.data["outbound_owner"] = "windows"
             state.save()
         note("NATIVE_UNIVERSAL_COMMAND_COURIER_V2")
-        note("MODE=EXPLICIT_OUTPUT_GENERIC_FOREGROUND_MANUAL_FORCE_READ")
+        note("MODE=EXPLICIT_OUTPUT_GENERIC_FOREGROUND_MANUAL_AND_AUTO_READ")
         note("CMD_PYTHON_POWERSHELL_BASE64=SUPPORTED")
         note("PERSISTENT_ARM=" + str(configuration()["armed"]).upper())
         status_update(pid=os.getpid(), phase="IDLE",
                       runner_source_sha256=hashlib.sha256(
                           Path(__file__).read_bytes()).hexdigest())
-        # Explicit local request files, not third-party UI transcripts,
-        # are the only automatic source of new output.
+        # AUTO READ starts OFF. When switched on explicitly, poll only the
+        # current foreground window; recorded packet IDs never execute twice.
+        next_auto_read_probe = 0.0
         next_foreground_probe = 0.0
         next_submit_only_probe = 0.0
         # This worker has its own journal lock and does not use ChatGPT UIA.
@@ -1177,9 +1234,13 @@ def runner():
             # Manual FORCE SEND consumes one receipt-bound queued result and
             # works independently of Auto Send, without any EXEC replay.
             reconcile_force_send_requests(state)
-            # Explicit FORCE READ is the ONLY permitted foreground command intake.
-            # This never runs automatically when the browser displays new text.
+            # Manual FORCE READ has priority over background AUTO READ.
             reconcile_force_read_requests(state)
+            policy = configuration()
+            if (policy["armed"] and policy["auto_read"] and not policy["off"]
+                    and time.monotonic() >= next_auto_read_probe):
+                next_auto_read_probe = time.monotonic() + 4.0
+                auto_read_foreground_once(state)
             # Send-only retry of a saved chat draft, never a command replay.
             policy = configuration()
             if (policy["armed"] and policy["auto_send"] and not stop_requested()
@@ -1286,7 +1347,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", default="run",
                         choices=("run", "arm", "stop", "off", "restart", "kill",
-                                 "auto-send-on", "auto-send-off", "abort-delivery",
+                                 "auto-send-on", "auto-send-off",
+                                 "auto-read-on", "auto-read-off", "abort-delivery",
                                  "clear-pending-deliveries",
                                  "hud-mode", "status", "check-running", "retry-delivery", "force-delivery",
                                  "acknowledge-receipt", "queue-confirmed-receipt",
