@@ -105,7 +105,10 @@ def main():
                         return 1
                     if expected_found:
                         received=base64.b64decode(result.get("packet_b64",""),validate=True).decode("utf-8")
-                        # WinForms multiline TextBox may normalize LF into CRLF.\n                        # Compare the exact packet after newline normalization.\n                        ok=(result.get("status")=="FOUND" and\n                            received.replace("\\r\\n","\\n")==packet.replace("\\r\\n","\\n"))
+                        # WinForms multiline TextBox may normalize LF into CRLF.
+                        # Compare the exact packet after newline normalization.
+                        ok=(result.get("status")=="FOUND" and
+                            received.replace("\r\n","\n")==packet.replace("\r\n","\n"))
                     else:
                         ok=(result.get("status")=="NO_PACKET" and
                             "packet_b64" not in result)
