@@ -75,9 +75,11 @@ class ForceReadTests(unittest.TestCase):
             rid=native.request_force_read(42)
             native.reconcile_force_read_requests(self.state)
             self.assertEqual(self.receipt(rid)["result"],"EXECUTED")
-            changed=json.loads(PACKET.split("\\n")[1])
+            changed=json.loads(PACKET.split("\n")[1])
             changed["command"]="print('different action with same ID')"
-            collision="[GPT_WINDOWS_ACTION]\\n"+json.dumps(changed)+"\\n[/GPT_WINDOWS_ACTION]"
+            collision="[GPT_WINDOWS_ACTION]\n"+json.dumps(changed)+"\n[/GPT_WINDOWS_ACTION]"
+            self.assertEqual(wr.extract(collision).id,ACTION_ID)
+            self.assertNotEqual(wr.extract(collision).hash,wr.extract(PACKET).hash)
             with mock.patch.object(native,"scan_foreground_action",return_value=(collision,"EXACT_ACTION_PACKET")):
                 second=native.request_force_read(42)
                 native.reconcile_force_read_requests(self.state)
@@ -134,6 +136,10 @@ class ForceReadTests(unittest.TestCase):
         self.assertIn("process_packet(packet, state)",native_source)
         self.assertIn("IsPassword",sender)
         self.assertIn("GetForegroundWindow()",sender)
+        gui=(ROOT/"tools"/"qualify_force_read_gui.py").read_text(encoding="utf-8")
+        self.assertIn("PostMessageW",gui)
+        self.assertIn("process.wait(timeout=7)",gui)
+        self.assertIn("final-editor.txt",gui)
         self.assertNotIn("SendInput",sender)
         self.assertNotIn("SetForegroundWindow",sender)
 

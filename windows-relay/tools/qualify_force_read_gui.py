@@ -43,6 +43,10 @@ def main():
     u32.GetForegroundWindow.restype=ctypes.c_void_p
     u32.SetForegroundWindow.argtypes=[ctypes.c_void_p]
     u32.SetForegroundWindow.restype=ctypes.c_bool
+    u32.PostMessageW.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_void_p,ctypes.c_void_p]
+    u32.PostMessageW.restype=ctypes.c_bool
+    u32.GetWindowThreadProcessId.argtypes=[ctypes.c_void_p,ctypes.POINTER(ctypes.c_ulong)]
+    u32.GetWindowThreadProcessId.restype=ctypes.c_ulong
     original=int(u32.GetForegroundWindow() or 0)
     passed=0
     with tempfile.TemporaryDirectory(prefix="pce21-force-read-gui-") as tmp:
@@ -107,11 +111,23 @@ def main():
                             "packet_b64" not in result)
                 finally:
                     if process and process.poll() is None:
-                        process.terminate()
-                        try:process.wait(timeout=5)
+                        # Graceful WM_CLOSE is essential: the WinForms FormClosed
+                        # handler writes final-editor.txt for exact immutability.
+                        # Only close the window belonging to our own fixture PID.
+                        current=int(u32.FindWindowW(None,title) or 0)
+                        if current:
+                            owner=ctypes.c_ulong()
+                            u32.GetWindowThreadProcessId(ctypes.c_void_p(current),ctypes.byref(owner))
+                            if owner.value==process.pid:
+                                u32.PostMessageW(ctypes.c_void_p(current),0x0010,None,None)
+                        try:
+                            process.wait(timeout=7)
                         except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.wait(timeout=5)
+                            process.terminate()
+                            try:process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=5)
                 final=(folder/"final-editor.txt").read_text(encoding="utf-8") if (
                     folder/"final-editor.txt").is_file() else None
                 untouched=(final is not None and
