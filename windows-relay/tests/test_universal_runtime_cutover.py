@@ -60,6 +60,13 @@ class UniversalCutoverTests(unittest.TestCase):
         self.assertIn("qualify_notepadpp_gui.py",tool)
         self.assertLess(tool.index("qualify_notepadpp_gui.py"),
                         tool.index("Activate-UniversalCourier-PR34.ps1"))
+        gui_winforms=(ROOT/"tools"/"qualify_universal_courier_gui.py").read_text(encoding="utf-8")
+        self.assertIn("NONEMPTY_AUTO_SEND",gui_winforms)
+        self.assertIn("NONEMPTY_AUTO_EDITOR",gui_winforms)
+        self.assertIn("exactly_one_insertion(initial,final,payload)",gui_winforms)
+        self.assertIn('if manual_force:',gui_winforms)
+        self.assertIn("SENDER_STAGE=MANUAL_INSERTION_ONCE_VERIFIED",gui_winforms)
+        self.assertIn("RESULT=FOREGROUND_NO_TARGET",gui_winforms)
         self.assertIn("NOTEPADPP_GUI=PASS",gui)
         self.assertIn("NOTEPADPP_DUPLICATE=PASS",gui)
         self.assertIn("NOTEPADPP_NONEMPTY=PASS",gui)

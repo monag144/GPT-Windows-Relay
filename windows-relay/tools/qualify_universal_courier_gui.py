@@ -40,6 +40,20 @@ def run_process(args,workdir,env=None,timeout=30):
                           text=True,encoding="utf-8",errors="replace",
                           creationflags=HIDDEN,timeout=timeout)
 
+def exactly_one_insertion(before, after, payload):
+    """Verify a manual insertion without discarding or changing human text."""
+    if not isinstance(after, str) or not payload:
+        return False
+    if len(after) != len(before) + len(payload):
+        return False
+    pos = after.find(payload)
+    while pos >= 0:
+        if after[:pos] + after[pos+len(payload):] == before:
+            return True
+        pos = after.find(payload, pos+1)
+    return False
+
+
 def main():
     if os.name!="nt":
         print("GUI_QUALIFICATION=BLOCKED; REASON=WINDOWS_REQUIRED")
@@ -80,15 +94,19 @@ def main():
         "trust_visible_desktop_packets":False}),encoding="utf-8")
     env=dict(os.environ)
     env["LOCALAPPDATA"]=str(local)
+    # Manual Force may insert once into nonempty editors. Automatic mode
+    # must leave the same occupied editors unchanged (and never click Send).
     cases=[
-        ("EMPTY_SEND",True,False),
-        ("NONEMPTY_SEND",True,True),
-        ("EMPTY_EDITOR",False,False),
-        ("NONEMPTY_EDITOR",False,True),
+        ("EMPTY_SEND",True,False,True),
+        ("NONEMPTY_SEND",True,True,True),
+        ("EMPTY_EDITOR",False,False,True),
+        ("NONEMPTY_EDITOR",False,True,True),
+        ("NONEMPTY_AUTO_SEND",True,True,False),
+        ("NONEMPTY_AUTO_EDITOR",False,True,False),
     ]
     results=[]
     try:
-        for name,has_send,prefilled in cases:
+        for name,has_send,prefilled,manual_force in cases:
             case=root/name
             case.mkdir()
             test_id="COURIER-QA-"+uuid.uuid4().hex
@@ -157,7 +175,9 @@ def main():
                       "-File",str(SENDER),"-NativeResultPath",str(wire),
                       "-NativeActionId",test_id,
                       "-NativeReceiptMarker",nonce,
-                      "-PlainText","-ManualForceSend"]
+                      "-PlainText"]
+                if manual_force:
+                    args.append("-ManualForceSend")
                 sender=run_process(args,ROOT,env=env,timeout=32)
                 output=sender.stdout+"\n"+sender.stderr
                 (case/"sender-output.txt").write_text(output,encoding="utf-8")
@@ -206,7 +226,15 @@ def main():
             clicks_text=(case/"clicks.txt").read_text(encoding="utf-8") if (case/"clicks.txt").is_file() else None
             clicks=int(clicks_text) if clicks_text and clicks_text.isdigit() else -1
             summary["clicks"]=clicks
-            if prefilled:
+            if prefilled and manual_force:
+                summary["editor_ok"]=exactly_one_insertion(initial,final,payload)
+                summary["message_ok"]=sent==""
+                accepted=(summary["sender_rc"]==0 and
+                          "SENDER_STAGE=MANUAL_SELECTION_COLLAPSED" in summary["sender_result"] and
+                          "SENDER_STAGE=MANUAL_INSERTION_ONCE_VERIFIED" in summary["sender_result"] and
+                          "RESULT=TEXT_INSERTED_VERIFIED" in summary["sender_result"] and
+                          summary["editor_ok"] and summary["message_ok"] and clicks==0)
+            elif prefilled:
                 summary["editor_ok"]=final==initial
                 summary["message_ok"]=sent==""
                 accepted=(summary["sender_rc"]==0 and
