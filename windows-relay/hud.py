@@ -286,6 +286,30 @@ def force_send_to_last_foreground(snap: dict, last: dict) -> str:
     return native.request_force_send(aid,hwnd)
 
 
+def force_read_from_last_foreground(snap: dict, last: dict) -> str:
+    """Manual read of the operator-selected foreground window; no auto-scanning."""
+    if (not snap.get('native_mode') or not snap.get('online')
+            or not snap.get('native_armed') or snap.get('native_off')):
+        raise RuntimeError('FORCE READ requires the running, ARMED native Courier')
+    hwnd=last.get('hwnd')
+    if os.name!='nt' or not isinstance(hwnd,int) or hwnd<=0 or time.monotonic()-last.get('seen',0)>30:
+        raise RuntimeError('Select the window containing a GPT_WINDOWS_ACTION packet first')
+    user32=ctypes.windll.user32
+    user32.GetForegroundWindow.restype=ctypes.c_void_p
+    if not user32.IsWindow(ctypes.c_void_p(hwnd)) or not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+        raise RuntimeError('Selected foreground window is no longer available')
+    if not user32.SetForegroundWindow(ctypes.c_void_p(hwnd)):
+        raise RuntimeError('Unable to restore the selected window for FORCE READ')
+    for _ in range(5):
+        if int(user32.GetForegroundWindow() or 0)==hwnd:
+            break
+        time.sleep(.05)
+    else:
+        raise RuntimeError('Window focus changed; FORCE READ not queued')
+    import desktop_native_relay as native
+    return native.request_force_read(hwnd)
+
+
 def native_control(action):
     if action not in {'start','stop','restart','off','kill'}: raise ValueError('unsupported native control')
     import desktop_native_relay as native
@@ -602,6 +626,10 @@ def run_ui():
                             activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
                             padx=6,pady=1,cursor="hand2")
     auto_send_btn.pack(side="right")
+    force_read_btn=tk.Button(footer,text="FORCE READ",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
+                             activebackground="#1967d2",activeforeground=FG,bd=0,
+                             highlightthickness=0,padx=7,pady=1,cursor="hand2")
+    force_read_btn.pack(side="right",padx=(0,5))
     # The HUD checkbox controls a single linked sign-in entry point:
     # Command Courier starts/reuses the native engine and existing HUD.
     startup_var=tk.BooleanVar(value=False)
@@ -894,6 +922,17 @@ def run_ui():
         return str(snap.get("action") or "").removeprefix("LAST ").removeprefix("CURRENT ").strip()
     last_send_target={"hwnd":0,"seen":0.0}
     manual_send={"id":None,"since":0.0,"result":None}
+    manual_read={"id":None,"since":0.0,"result":None}
+    def force_read_selected():
+        snap=native_view.get("snap") or {}
+        if manual_read["id"] and manual_read["result"] is None:
+            return  # Never enqueue an overlapping operator click.
+        try:
+            manual_read["id"]=force_read_from_last_foreground(snap,last_send_target)
+            manual_read["since"]=time.monotonic()
+            manual_read["result"]=None
+        except (RuntimeError,ValueError,OSError) as exc:
+            messagebox.showwarning("FORCE READ",str(exc)[:250],parent=root)
     def force_send_selected():
         # One-shot request to the selected foreground app, never a resend.
         # Keep operator-selected focus while runner owns the actual send.
@@ -941,6 +980,7 @@ def run_ui():
         clear_queue_var.set(False)
         if native_mode() and messagebox.askyesno("Clear Entire Queue","Delete all pending native delivery records and holds?\nExecuted command results are retained.",parent=root):
             native_delivery_control("clear-pending-deliveries")
+    force_read_btn.configure(command=force_read_selected)
     force_command_btn.configure(command=force_send_selected)
     force_clear_btn.configure(command=force_clear_composer)
     force_abort_btn.configure(command=force_abort)
@@ -1030,6 +1070,17 @@ def run_ui():
         if native_mode() and not courier_state["queried"]:
             request_courier_status()
         remember_external_foreground(last_send_target)
+        if manual_read["id"] and manual_read["result"] is None:
+            import desktop_native_relay as native
+            receipt=read_json(native.FORCE_READ_RECEIPTS /
+                              (manual_read["id"]+".json"),None)
+            if isinstance(receipt,dict) and receipt.get("id")==manual_read["id"]:
+                result=str(receipt.get("result") or "UNKNOWN")
+                reason=str(receipt.get("reason_code") or "")
+                if reason and re.fullmatch(r"[A-Z0-9_]{3,100}",reason):
+                    result+=" • "+reason
+                manual_read["result"]=result
+                manual_read["since"]=time.monotonic()
         if manual_send["id"] and manual_send["result"] is None:
             import desktop_native_relay as native
             receipt=read_json(native.FORCE_SEND_RECEIPTS /
@@ -1085,6 +1136,11 @@ def run_ui():
             # output is created. Never permit a second manual click while
             # the first request is awaiting its real journal receipt.
             sending=bool(manual_send["id"] and manual_send["result"] is None)
+            reading=bool(manual_read["id"] and manual_read["result"] is None)
+            force_read_btn.configure(
+                text="READING…" if reading else "FORCE READ",
+                state='normal' if snap["online"] and armed and
+                      not snap.get("native_off") and not reading else 'disabled')
             force_command_btn.configure(
                 text="SENDING…" if sending else "FORCE SEND",
                 state='normal' if snap["online"] and armed and
@@ -1097,7 +1153,10 @@ def run_ui():
             relay.configure(text=snap['backend']); browser.configure(text=snap['browser'])
             manual_report=(manual_send["result"] if manual_send["id"] and
                            time.monotonic()-manual_send["since"]<15 else None)
-            phase.configure(text=("FORCE SEND • "+manual_report) if manual_report
+            read_report=(manual_read["result"] if manual_read["id"] and
+                         time.monotonic()-manual_read["since"]<18 else None)
+            phase.configure(text=("FORCE READ • "+read_report) if read_report
+                            else ("FORCE SEND • "+manual_report) if manual_report
                             else snap['phase'])
             action.configure(text=snap['action'][:86])
             preview.configure(text=snap['preview']); set_details(snap['exact'])
@@ -1114,6 +1173,7 @@ def run_ui():
         settings_startup_check.configure(state='disabled')
         auto_send_btn.configure(text='Auto Send: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         force_clear_btn.configure(text="FORCE CLEAR",state='disabled')
+        force_read_btn.configure(state='disabled')
         force_command_btn.configure(state='disabled'); force_abort_btn.configure(state='disabled'); clear_queue_check.configure(state='disabled')
         if isinstance(snap.get("conversation_lock_enabled"),bool):
             lock_state["enabled"]=snap["conversation_lock_enabled"]

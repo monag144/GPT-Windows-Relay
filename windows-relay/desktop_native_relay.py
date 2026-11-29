@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Universal Command Courier: operator-supplied output, foreground-field delivery.
 
-No third-party conversation scanning, inferred instructions or application
-allowlist is permitted in the active native runner. The original execution
-journal is retained for historical results and exact-once delivery.
+No unattended third-party conversation scanning occurs in the native runner.
+PCE21 FORCE READ accepts one operator-requested foreground UIA capture only;
+all action execution uses the existing persistent exactly-once journal.
 """
 from __future__ import annotations
 import argparse
@@ -43,6 +43,9 @@ FORCE_CLEAR_REQUESTS = HOME / "force-clear-requests"
 FORCE_CLEAR_RECEIPTS = HOME / "force-clear-receipts"
 FORCE_SEND_REQUESTS = HOME / "force-send-requests"
 FORCE_SEND_RECEIPTS = HOME / "force-send-receipts"
+FORCE_READ_REQUESTS = HOME / "force-read-requests"
+FORCE_READ_RECEIPTS = HOME / "force-read-receipts"
+FORCE_READ_HELPER = TOOLS / "Read-Foreground-Action.ps1"
 OUTPUT_REQUESTS = HOME / "explicit-output-requests"
 OUTPUT_RECEIPTS = HOME / "explicit-output-receipts"
 MAX_EXPLICIT_OUTPUT_BYTES = 16000
@@ -477,6 +480,122 @@ def _verify_saved_receipt_binding(aid: str, receipt: str):
     if (not isinstance(payload, dict) or payload.get("id") != aid
             or payload.get("native_delivery_receipt") != receipt):
         raise RuntimeError("NATIVE_RECEIPT_ACK_BINDING_MISMATCH")
+
+
+
+def request_force_read(foreground_hwnd: int) -> str:
+    """One explicit operator click requests capture of the selected foreground window."""
+    if type(foreground_hwnd) is not int or not (0 < foreground_hwnd <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError("FORCE_READ_WINDOW_INVALID")
+    if not runner_active():
+        raise RuntimeError("FORCE_READ_REQUIRES_RUNNING_SINGLETON")
+    cfg = configuration()
+    if not cfg["armed"] or cfg["off"]:
+        raise RuntimeError("FORCE_READ_REQUIRES_ARMED_RUNNER")
+    request_id = uuid.uuid4().hex
+    FORCE_READ_REQUESTS.mkdir(parents=True, exist_ok=True)
+    write_json(FORCE_READ_REQUESTS / (request_id + ".json"), {
+        "id": request_id, "kind": "FORCE_READ", "foreground_hwnd": foreground_hwnd,
+        "expires_epoch": time.time() + 45.0,
+    })
+    note("NATIVE_FORCE_READ=QUEUED", "REQUEST=" + request_id)
+    return request_id
+
+
+def scan_foreground_action(foreground_hwnd: int) -> tuple[str | None, str]:
+    """Read one visible tagged action without modifying any application or clipboard."""
+    powershell = shutil.which("powershell.exe")
+    if not powershell or not FORCE_READ_HELPER.is_file():
+        return None, "FORCE_READ_HELPER_UNAVAILABLE"
+    response = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+         "Bypass", "-STA", "-File", str(FORCE_READ_HELPER),
+         "-ExpectedHwnd", str(foreground_hwnd)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=35, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if response.returncode != 0:
+        return None, "FORCE_READ_UIA_FAILED"
+    result = json.loads(response.stdout.strip())
+    if not isinstance(result, dict) or result.get("status") != "FOUND":
+        return None, str(result.get("reason", "NO_PACKET"))[:90] if isinstance(result, dict) else "NO_PACKET"
+    encoded = result.get("packet_b64")
+    if not isinstance(encoded, str) or len(encoded) > 80000:
+        return None, "FORCE_READ_PACKET_SIZE_INVALID"
+    try:
+        packet = base64.b64decode(encoded, validate=True).decode("utf-8", errors="strict")
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, "FORCE_READ_BASE64_INVALID"
+    return packet, "EXACT_ACTION_PACKET"
+
+
+def reconcile_force_read_requests(state: wr.State) -> int:
+    """Single native owner consumes one manual UIA capture, then the normal journal."""
+    if not FORCE_READ_REQUESTS.is_dir():
+        return 0
+    count = 0
+    for path in sorted(FORCE_READ_REQUESTS.glob("*.json")):
+        request_id = path.stem
+        claimed = path.with_suffix(".claimed")
+        outcome = "REJECTED"
+        reason = None
+        action_id = None
+        try:
+            if path.is_symlink() or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                raise ValueError("FORCE_READ_INVALID_REQUEST_PATH")
+            req = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(req, dict) or req.get("kind") != "FORCE_READ" or req.get("id") != request_id:
+                raise ValueError("FORCE_READ_INVALID_REQUEST")
+            hwnd = req.get("foreground_hwnd")
+            deadline = req.get("expires_epoch")
+            if type(hwnd) is not int or hwnd <= 0 or type(deadline) not in (int, float):
+                raise ValueError("FORCE_READ_INVALID_FIELDS")
+            # Claim BEFORE UIA or command execution; a process crash cannot replay the click.
+            path.replace(claimed)
+            if time.time() > deadline:
+                outcome = "EXPIRED"
+            elif stop_requested():
+                outcome = "DISARMED"
+            elif current_foreground_hwnd() != hwnd:
+                outcome = "FOREGROUND_CHANGED"
+            else:
+                packet, scan_reason = scan_foreground_action(hwnd)
+                if packet is None:
+                    outcome = "NO_PACKET"
+                    reason = scan_reason
+                else:
+                    action = wr.extract(packet)
+                    action_id = action.id
+                    if current_foreground_hwnd() != hwnd:
+                        outcome = "FOREGROUND_CHANGED"
+                    elif state.lookup(action.id):
+                        prior = state.lookup(action.id)
+                        outcome = ("DUPLICATE_SUPPRESSED" if
+                                   prior.get("payload_hash") == action.hash
+                                   else "ID_COLLISION")
+                    else:
+                        # No second executor or replay path. The normal durable
+                        # journal reserves the action before its first execution.
+                        process_packet(packet, state)
+                        outcome = "EXECUTED" if state.lookup(action.id) else "NOT_EXECUTED"
+            note("NATIVE_FORCE_READ=" + outcome, "REQUEST=" + request_id,
+                 "ACTION=" + str(action_id or "-"))
+        except (OSError, ValueError, RuntimeError, wr.RelayError,
+                subprocess.TimeoutExpired, json.JSONDecodeError, wr.PacketError) as exc:
+            reason = type(exc).__name__.upper()
+            note("NATIVE_FORCE_READ=REJECTED", "ERROR=" + reason,
+                 "REQUEST=" + request_id)
+        finally:
+            if re.fullmatch(r"[0-9a-f]{32}", request_id):
+                FORCE_READ_RECEIPTS.mkdir(parents=True, exist_ok=True)
+                write_json(FORCE_READ_RECEIPTS / (request_id + ".json"), {
+                    "id": request_id, "result": outcome,
+                    "action_id": action_id, "reason_code": reason,
+                    "completed_utc": utc(),
+                })
+            if claimed.exists():
+                claimed.unlink()
+            count += 1
+    return count
 
 
 def request_force_send(aid: str, foreground_hwnd: int) -> str:
@@ -1012,7 +1131,7 @@ def runner():
             state.data["outbound_owner"] = "windows"
             state.save()
         note("NATIVE_UNIVERSAL_COMMAND_COURIER_V2")
-        note("MODE=EXPLICIT_OUTPUT_GENERIC_FOREGROUND_NO_TRANSCRIPT_SCANNER")
+        note("MODE=EXPLICIT_OUTPUT_GENERIC_FOREGROUND_MANUAL_FORCE_READ")
         note("CMD_PYTHON_POWERSHELL_BASE64=SUPPORTED")
         note("PERSISTENT_ARM=" + str(configuration()["armed"]).upper())
         status_update(pid=os.getpid(), phase="IDLE",
@@ -1058,6 +1177,9 @@ def runner():
             # Manual FORCE SEND consumes one receipt-bound queued result and
             # works independently of Auto Send, without any EXEC replay.
             reconcile_force_send_requests(state)
+            # Explicit FORCE READ is the ONLY permitted foreground command intake.
+            # This never runs automatically when the browser displays new text.
+            reconcile_force_read_requests(state)
             # Send-only retry of a saved chat draft, never a command replay.
             policy = configuration()
             if (policy["armed"] and policy["auto_send"] and not stop_requested()
