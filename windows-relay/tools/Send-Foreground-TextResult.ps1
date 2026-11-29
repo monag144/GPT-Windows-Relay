@@ -47,6 +47,15 @@ public static class CourierForegroundInput {
         }
         return SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(INPUT)));
     }
+    // VK_RIGHT collapses a highlighted selection to its right boundary.
+    // This is caret movement only, never Delete, Backspace, Enter or overwrite.
+    public static uint CollapseSelectionRight(){
+        INPUT[] keys=new INPUT[2];
+        keys[0].type=1; keys[0].U.ki.wVk=0x27;
+        keys[1].type=1; keys[1].U.ki.wVk=0x27;
+        keys[1].U.ki.dwFlags=0x0002; // KEYEVENTF_KEYUP
+        return SendInput(2,keys,Marshal.SizeOf(typeof(INPUT)));
+    }
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
@@ -868,6 +877,20 @@ try{
     $inputText=$script:wire.Replace("`r",' ').Replace("`n",' ')
     Assert-CurrentTarget $target
     $inputStarted=$true
+    if($manualAppend){
+        # WinForms can select all existing text upon first focus. Manual Force
+        # must insert once WITHOUT replacing an existing selected passage.
+        # A Right-arrow press collapses the selection without editing text.
+        # Verify that even this caret movement preserved the original body.
+        if([CourierForegroundInput]::CollapseSelectionRight() -ne [uint32]2){
+            throw 'MANUAL_SELECTION_COLLAPSE_INPUT_FAILED'
+        }
+        Assert-CurrentTarget $target
+        if(([string](Read-EditorText $target)) -cne ([string]$before)){
+            throw 'MANUAL_SELECTION_COLLAPSE_CHANGED_EDITOR_TEXT'
+        }
+        Write-Output 'SENDER_STAGE=MANUAL_SELECTION_COLLAPSED'
+    }
     # Chunk large Unicode writes while checking exact focused editor.
     for($offset=0;$offset -lt $inputText.Length;$offset+=2048){
         Assert-RunnerAllowed

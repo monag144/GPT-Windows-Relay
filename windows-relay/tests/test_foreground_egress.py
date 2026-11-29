@@ -188,6 +188,15 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertLess(resolver.index("$native=Resolve-CourierNativeEditor $window $hwnd"),
                         resolver.index("$focused=[System.Windows.Automation.AutomationElement]::FocusedElement"))
         self.assertIn("if($manualAppend){",SENDER)
+        self.assertIn("CollapseSelectionRight()",SENDER)
+        self.assertIn("SENDER_STAGE=MANUAL_SELECTION_COLLAPSED",SENDER)
+        self.assertIn("MANUAL_SELECTION_COLLAPSE_CHANGED_EDITOR_TEXT",SENDER)
+        self.assertLess(SENDER.index("CollapseSelectionRight() -ne [uint32]2"),
+                        SENDER.index("TypeUnicode($chunk)"))
+        self.assertLess(SENDER.index("MANUAL_SELECTION_COLLAPSE_CHANGED_EDITOR_TEXT"),
+                        SENDER.index("TypeUnicode($chunk)"))
+        fixture=(ROOT/"tools"/"UniversalCourierTestWindow.cs").read_text(encoding="utf-8")
+        self.assertIn("if (!String.IsNullOrEmpty(initial)) editor.SelectAll();",fixture)
         self.assertIn("Resolve-CourierNativeEditor $window $hwnd -FocusedOnly",SENDER)
         self.assertIn("Resolve-CourierNativeEditor $null $hwnd -FocusedOnly",SENDER)
 

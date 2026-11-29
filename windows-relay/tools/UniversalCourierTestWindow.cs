@@ -59,6 +59,9 @@ internal sealed class UniversalCourierFixture : Form
             Activate();
             BringToFront();
             editor.Focus();
+            // Deterministic selected-text regression: on first focus WinForms
+            // can select all. Manual force MUST preserve this human-owned text.
+            if (!String.IsNullOrEmpty(initial)) editor.SelectAll();
             File.WriteAllText(Path.Combine(root,"ready.txt"), "READY");
         };
         FormClosed += delegate(object sender, FormClosedEventArgs args) {
