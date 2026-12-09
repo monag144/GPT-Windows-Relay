@@ -332,10 +332,37 @@ def execute_with_stop(action: wr.Action) -> dict:
     }
 
 
+def action_replay_status(state: wr.State, action: wr.Action) -> str | None:
+    """Shared manual/automatic replay check, including older retained results.
+
+    The recent processed map is bounded. The retained outbound record and
+    completed result file remain evidence even after that map is pruned.
+    An identical saved result must never be executed again or requeued.
+    """
+    for prior in (state.lookup(action.id), state.outbound_lookup(action.id)):
+        if isinstance(prior, dict):
+            return ("DUPLICATE_SUPPRESSED" if
+                    prior.get("payload_hash") == action.hash else "ID_COLLISION")
+    saved = state.path.parent / "results" / wr.safe_result_filename(action.id)
+    if saved.is_file():
+        try:
+            prior = json.loads(saved.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # An unreadable existing result is not evidence of nonexecution.
+            return "PRIOR_RESULT_UNREADABLE"
+        if isinstance(prior, dict) and prior.get("id") == action.id:
+            # Older result JSON lacks a command hash. Do not guess that the
+            # incoming payload matches it; its ID alone proves prior use.
+            return "ALREADY_EXECUTED"
+        return "RESULT_ID_COLLISION"
+    return None
+
+
 def process_packet(packet: str, state: wr.State):
     action = wr.extract(packet)
-    if state.lookup(action.id):
-        note("NATIVE_ACTION_DUPLICATE_SUPPRESSED=" + action.id)
+    replay = action_replay_status(state, action)
+    if replay:
+        note("NATIVE_ACTION_" + replay + "=" + action.id)
         return
     if stop_requested():
         note("NATIVE_ACTION_STOPPED=" + action.id)
@@ -489,11 +516,8 @@ def reconcile_force_read_requests(state: wr.State) -> int:
                     action_id = action.id
                     if current_foreground_hwnd() != hwnd:
                         outcome = "FOREGROUND_CHANGED"
-                    elif state.lookup(action.id):
-                        prior = state.lookup(action.id)
-                        outcome = ("DUPLICATE_SUPPRESSED" if
-                                   prior.get("payload_hash") == action.hash
-                                   else "ID_COLLISION")
+                    elif (replay := action_replay_status(state, action)):
+                        outcome = replay
                     else:
                         # No second executor or replay path. The normal durable
                         # journal reserves the action before its first execution.

@@ -124,6 +124,38 @@ class ForceReadTests(unittest.TestCase):
             self.assertEqual(self.receipt(request)["result"],"REJECTED")
             run.assert_called_once()
 
+    def test_retained_outbound_blocks_replay_after_processed_cache_pruned(self):
+        action=wr.extract(PACKET)
+        with mock.patch.object(native,"execute_with_stop",return_value=self.expected_result) as execute:
+            native.process_packet(PACKET,self.state)
+            self.state.data["processed"].pop(ACTION_ID)
+            self.state.save()
+            restarted=wr.State(self.state.path)
+            self.assertIsNone(restarted.lookup(ACTION_ID))
+            self.assertEqual(native.action_replay_status(restarted,action),"DUPLICATE_SUPPRESSED")
+            native.process_packet(PACKET,restarted)
+            with mock.patch.object(native,"scan_foreground_action",return_value=(PACKET,"EXACT_ACTION_PACKET")):
+                rid=native.request_force_read(42)
+                native.reconcile_force_read_requests(restarted)
+                self.assertEqual(self.receipt(rid)["result"],"DUPLICATE_SUPPRESSED")
+            execute.assert_called_once()
+
+    def test_saved_result_blocks_replay_even_without_recent_or_outbound_record(self):
+        wr.save_full_result(self.state,self.expected_result)
+        restarted=wr.State(self.state.path)
+        self.assertEqual(native.action_replay_status(restarted,wr.extract(PACKET)),"ALREADY_EXECUTED")
+        with mock.patch.object(native,"execute_with_stop") as execute:
+            native.process_packet(PACKET,restarted)
+            execute.assert_not_called()
+
+    def test_new_action_id_is_not_blocked_by_previous_command_text(self):
+        action=wr.extract(PACKET)
+        self.state.reserve(action)
+        changed=json.loads(PACKET.split("\n")[1])
+        changed["id"]="PCE21-MANUAL-READ-CANARY-NEW"
+        new_packet="[GPT_WINDOWS_ACTION]\n"+json.dumps(changed)+"\n[/GPT_WINDOWS_ACTION]"
+        self.assertIsNone(native.action_replay_status(self.state,wr.extract(new_packet)))
+
     def test_auto_read_switch_preserves_existing_auto_send_and_arm_policy(self):
         self.assertTrue(native.configuration().get("auto_read",True))
         native.update_control("auto-read-off")
