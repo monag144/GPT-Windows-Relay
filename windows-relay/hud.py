@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse,ctypes,json,os,re,subprocess,tkinter as tk,urllib.request,threading,queue,sys
+import argparse,ctypes,json,os,re,subprocess,tkinter as tk,urllib.request,threading,queue,sys,time
 from tkinter import messagebox
 from datetime import datetime,timezone
 from pathlib import Path
