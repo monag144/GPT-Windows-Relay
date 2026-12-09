@@ -43,6 +43,11 @@ DELIVERY_HOLDS = HOME / "delivery-holds"
 RECEIPT_REQUESTS = HOME / "receipt-reconciliations"
 FORCE_CLEAR_REQUESTS = HOME / "force-clear-requests"
 FORCE_CLEAR_RECEIPTS = HOME / "force-clear-receipts"
+FORCE_READ_REQUESTS = HOME / "force-read-requests"
+FORCE_READ_RECEIPTS = HOME / "force-read-receipts"
+FORCE_READ_HELPER = TOOLS / "Read-Foreground-Action.ps1"
+LOOP_INTERVAL = 0.5
+FOREGROUND_DELIVERY_INTERVAL = 1.0
 SOURCE_RE = re.compile(r"^CANDIDATE_(ID|PACKET_B64)=")
 MAX_TRANSPORT_BYTES = 100_000
 
@@ -63,7 +68,7 @@ def configuration() -> dict:
     if not CONFIG.exists():
         # The operator explicitly requested persistent native arming.
         write_json(CONFIG, {"version": 1, "armed": True, "off": False,
-                            "auto_send": False,
+                            "auto_send": False, "auto_read": True,
                             "trust_visible_desktop_packets": True})
     data = json.loads(CONFIG.read_text(encoding="utf-8"))
     # Add the HUD policy flag without invalidating an existing native install.
@@ -73,6 +78,7 @@ def configuration() -> dict:
     if (data.get("version") != 1 or type(data.get("armed")) is not bool
             or type(data.get("off")) is not bool
             or type(data.get("auto_send")) is not bool
+            or type(data.get("auto_read", True)) is not bool
             or data.get("trust_visible_desktop_packets") is not True):
         raise RuntimeError("DESKTOP_CONFIG_INVALID")
     return data
@@ -90,6 +96,10 @@ def update_control(command: str) -> dict:
         control["auto_send"] = True
     elif command == "auto-send-off":
         control["auto_send"] = False
+    elif command == "auto-read-on":
+        control["auto_read"] = True
+    elif command == "auto-read-off":
+        control["auto_read"] = False
     else:
         raise ValueError(command)
     write_json(CONFIG, control)
@@ -208,6 +218,9 @@ def get_status() -> dict:
         "native_running": runner_active(),
         "native_off": cfg["off"],
         "auto_send": cfg["auto_send"],
+        "auto_read": cfg.get("auto_read", True),
+        "runner_source_sha256": live.get("runner_source_sha256"),
+        "last_read_scan_ms": live.get("last_read_scan_ms"),
         "pid": live.get("pid"),
         "heartbeat_utc": live.get("updated_utc"),
         "phase": live.get("phase", "STOPPED"),
@@ -229,8 +242,7 @@ def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
     if not ps:
         raise RuntimeError("WINDOWS_POWERSHELL_MISSING")
     cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
-           "-File", str(SCANNER), "-WatchSeconds", "2",
-           "-IntervalSeconds", "1", "-EmitPackets"]
+           "-File", str(SCANNER), "-SinglePass", "-EmitPackets"]
     proc = subprocess.run(cmd, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=25)
     if proc.returncode:
@@ -391,6 +403,130 @@ def _verify_saved_receipt_binding(aid: str, receipt: str):
     if (not isinstance(payload, dict) or payload.get("id") != aid
             or payload.get("native_delivery_receipt") != receipt):
         raise RuntimeError("NATIVE_RECEIPT_ACK_BINDING_MISMATCH")
+
+
+def request_force_read(foreground_hwnd: int) -> str:
+    """One explicit operator click requests capture of the selected foreground window."""
+    if type(foreground_hwnd) is not int or not (0 < foreground_hwnd <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError("FORCE_READ_WINDOW_INVALID")
+    if not runner_active():
+        raise RuntimeError("FORCE_READ_REQUIRES_RUNNING_SINGLETON")
+    cfg = configuration()
+    if not cfg["armed"] or cfg["off"]:
+        raise RuntimeError("FORCE_READ_REQUIRES_ARMED_RUNNER")
+    request_id = uuid.uuid4().hex
+    FORCE_READ_REQUESTS.mkdir(parents=True, exist_ok=True)
+    write_json(FORCE_READ_REQUESTS / (request_id + ".json"), {
+        "id": request_id, "kind": "FORCE_READ", "foreground_hwnd": foreground_hwnd,
+        "expires_epoch": time.time() + 45.0,
+    })
+    note("NATIVE_FORCE_READ=QUEUED", "REQUEST=" + request_id)
+    return request_id
+
+
+def scan_foreground_action(foreground_hwnd: int) -> tuple[str | None, str]:
+    """Read one visible tagged action without modifying any application or clipboard."""
+    powershell = shutil.which("powershell.exe")
+    if not powershell or not FORCE_READ_HELPER.is_file():
+        return None, "FORCE_READ_HELPER_UNAVAILABLE"
+    response = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+         "Bypass", "-STA", "-File", str(FORCE_READ_HELPER),
+         "-ExpectedHwnd", str(foreground_hwnd)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=35, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if response.returncode != 0:
+        return None, "FORCE_READ_UIA_FAILED"
+    result = json.loads(response.stdout.strip())
+    if not isinstance(result, dict) or result.get("status") != "FOUND":
+        return None, str(result.get("reason", "NO_PACKET"))[:90] if isinstance(result, dict) else "NO_PACKET"
+    encoded = result.get("packet_b64")
+    if not isinstance(encoded, str) or len(encoded) > 80000:
+        return None, "FORCE_READ_PACKET_SIZE_INVALID"
+    try:
+        packet = base64.b64decode(encoded, validate=True).decode("utf-8", errors="strict")
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, "FORCE_READ_BASE64_INVALID"
+    return packet, "EXACT_ACTION_PACKET"
+
+
+def reconcile_force_read_requests(state: wr.State) -> int:
+    """Single native owner consumes one manual UIA capture, then the normal journal."""
+    if not FORCE_READ_REQUESTS.is_dir():
+        return 0
+    count = 0
+    for path in sorted(FORCE_READ_REQUESTS.glob("*.json")):
+        request_id = path.stem
+        claimed = path.with_suffix(".claimed")
+        outcome = "REJECTED"
+        reason = None
+        action_id = None
+        try:
+            if path.is_symlink() or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                raise ValueError("FORCE_READ_INVALID_REQUEST_PATH")
+            req = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(req, dict) or req.get("kind") != "FORCE_READ" or req.get("id") != request_id:
+                raise ValueError("FORCE_READ_INVALID_REQUEST")
+            hwnd = req.get("foreground_hwnd")
+            deadline = req.get("expires_epoch")
+            if type(hwnd) is not int or hwnd <= 0 or type(deadline) not in (int, float):
+                raise ValueError("FORCE_READ_INVALID_FIELDS")
+            # Claim BEFORE UIA or command execution; a process crash cannot replay the click.
+            path.replace(claimed)
+            if time.time() > deadline:
+                outcome = "EXPIRED"
+            elif stop_requested():
+                outcome = "DISARMED"
+            elif current_foreground_hwnd() != hwnd:
+                outcome = "FOREGROUND_CHANGED"
+            else:
+                packet, scan_reason = scan_foreground_action(hwnd)
+                if packet is None:
+                    outcome = "NO_PACKET"
+                    reason = scan_reason
+                else:
+                    action = wr.extract(packet)
+                    action_id = action.id
+                    if current_foreground_hwnd() != hwnd:
+                        outcome = "FOREGROUND_CHANGED"
+                    elif state.lookup(action.id):
+                        prior = state.lookup(action.id)
+                        outcome = ("DUPLICATE_SUPPRESSED" if
+                                   prior.get("payload_hash") == action.hash
+                                   else "ID_COLLISION")
+                    else:
+                        # No second executor or replay path. The normal durable
+                        # journal reserves the action before its first execution.
+                        process_packet(packet, state)
+                        outcome = "EXECUTED" if state.lookup(action.id) else "NOT_EXECUTED"
+            note("NATIVE_FORCE_READ=" + outcome, "REQUEST=" + request_id,
+                 "ACTION=" + str(action_id or "-"))
+        except (OSError, ValueError, RuntimeError, wr.RelayError,
+                subprocess.TimeoutExpired, json.JSONDecodeError, wr.PacketError) as exc:
+            reason = type(exc).__name__.upper()
+            note("NATIVE_FORCE_READ=REJECTED", "ERROR=" + reason,
+                 "REQUEST=" + request_id)
+        finally:
+            if re.fullmatch(r"[0-9a-f]{32}", request_id):
+                FORCE_READ_RECEIPTS.mkdir(parents=True, exist_ok=True)
+                write_json(FORCE_READ_RECEIPTS / (request_id + ".json"), {
+                    "id": request_id, "result": outcome,
+                    "action_id": action_id, "reason_code": reason,
+                    "completed_utc": utc(),
+                })
+            if claimed.exists():
+                claimed.unlink()
+            count += 1
+    return count
+
+
+def current_foreground_hwnd() -> int:
+    """Read-only foreground identity, patchable for synthetic offline tests."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    ctypes.windll.user32.GetForegroundWindow.restype = ctypes.c_void_p
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
 
 
 def request_force_clear_pending() -> str:
@@ -789,7 +925,8 @@ def runner():
         note("MODE=INDEPENDENT_NATIVE_DESKTOP_NO_BROWSER_EXTENSION")
         note("CMD_PYTHON_POWERSHELL_BASE64=SUPPORTED")
         note("PERSISTENT_ARM=" + str(configuration()["armed"]).upper())
-        status_update(pid=os.getpid(), phase="BASELINING")
+        status_update(pid=os.getpid(), phase="BASELINING",
+                      runner_source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
         # Keep the singleton alive at sign-in even if ChatGPT starts later.
         # Establish the first baseline only after its UIA document is ready.
         seen = set()
@@ -829,6 +966,11 @@ def runner():
             # Manual FORCE CLEAR is applied by the same journal owner before
             # scanning new instructions or claiming any outbound delivery.
             reconcile_force_clear_requests(state)
+            # Manual reads use the existing singleton and ID journal, even with Auto Read OFF.
+            policy = configuration()
+            if state.armed != policy["armed"]:
+                state.set_armed(policy["armed"])
+            reconcile_force_read_requests(state)
             # Send-only retry of a saved chat draft, never a command replay.
             policy = configuration()
             if (policy["armed"] and policy["auto_send"] and not stop_requested()
@@ -847,7 +989,7 @@ def runner():
             policy = configuration()
             if (policy["armed"] and policy["auto_send"] and not stop_requested()
                     and time.monotonic() >= next_foreground_probe):
-                next_foreground_probe = time.monotonic() + 2.0
+                next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL
                 try:
                     for aid in state.list_claimable_outbound_ids():
                         if delivery_held(aid):
@@ -860,19 +1002,27 @@ def runner():
             forward_report = dict(forward_activity)
             runner_stage = "SCANNING_CHATGPT_APP"
             try:
-                candidates = read_scan(require_app=True)
-                if not baseline_ready:
+                cfg = configuration()
+                read_started = time.monotonic()
+                if cfg.get("auto_read", True):
+                    candidates = read_scan(require_app=True)
+                else:
+                    candidates = []
+                    baseline_ready = False
+                read_elapsed_ms = int((time.monotonic() - read_started) * 1000)
+                if cfg.get("auto_read", True) and not baseline_ready:
                     seen.update(aid for aid, _ in candidates)
                     baseline_ready = True
                     note("NATIVE_BASELINE_COMMANDS_SUPPRESSED=" + str(len(candidates)))
                     status_update(pid=os.getpid(), phase="BASELINED",
+                                  last_read_scan_ms=read_elapsed_ms,
                                   runner_error_type=None, runner_error_stage=None)
-                    time.sleep(1)
+                    time.sleep(LOOP_INTERVAL)
                     continue
                 cfg = configuration()
                 if state.armed != cfg["armed"]:
                     state.set_armed(cfg["armed"])
-                if cfg["armed"] and not stop_requested():
+                if cfg["armed"] and cfg.get("auto_read", True) and not stop_requested():
                     runner_stage = "PROCESSING_NEW_INSTRUCTIONS"
                     for aid, packet in candidates:
                         if aid in seen:
@@ -900,6 +1050,7 @@ def runner():
                                      else "DELIVERY_UNCERTAIN" if prior.get("delivery_blocked")
                                      else "IDLE")
                 status_update(pid=os.getpid(), phase=display_phase,
+                              last_read_scan_ms=read_elapsed_ms,
                               runner_error_type=None, runner_error_stage=None)
             except RuntimeError as exc:
                 if str(exc) == "NATIVE_CHATGPT_APP_NOT_READY":
@@ -924,7 +1075,7 @@ def runner():
                 status_update(pid=os.getpid(), phase="ERROR",
                               runner_error_type=type(exc).__name__,
                               runner_error_stage=runner_stage)
-            time.sleep(1)
+            time.sleep(LOOP_INTERVAL)
         status_update(pid=None, phase="OFF")
         note("NATIVE_RELAY_OFF")
     return 0
@@ -980,7 +1131,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", default="run",
                         choices=("run", "arm", "stop", "off", "restart", "kill",
-                                 "auto-send-on", "auto-send-off", "abort-delivery",
+                                 "auto-send-on", "auto-send-off", "auto-read-on", "auto-read-off", "abort-delivery",
                                  "clear-pending-deliveries",
                                  "hud-mode", "status", "check-running", "retry-delivery", "force-delivery",
                                  "acknowledge-receipt", "queue-confirmed-receipt",
