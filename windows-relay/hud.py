@@ -153,18 +153,9 @@ def native_snapshot():
     elif not live: title='OFFLINE'
     elif not armed: title='STOPPED'
     elif phase=='AWAITING_TEXT_FIELD': title='READY'
-    elif (phase=='DELIVERY_UNCERTAIN' and
-          report.get('last_result')=='SEND_PENDING'): title='READY'
-    elif phase=='WAITING_FOR_CHATGPT_APP': title='READY'
+    elif phase=='ERROR': title='STALLED'
     elif phase in ('EXECUTING','DELIVERING'): title='RUNNING'
-    elif phase=='FORWARDING_NO_CHATGPT':
-        title='READY'
-    elif (phase=='DELIVERY_BLOCKED' and delivery_blocked
-          and report.get('last_result')=='PRE_SUBMIT_FAILED'):
-        # Old ChatGPT sender receipt is held; ingress and file/API routes
-        # remain READY. Keep the held receipt visible in the secondary line.
-        title='READY'
-    elif phase in ('ERROR','DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked: title='STALLED'
+    # Delivery holds are receipt-specific; they do not stop native ingress.
     else: title='READY'
     state=read_json(native.STATE,{})
     detail,active=action_detail(state)
@@ -180,21 +171,37 @@ def native_snapshot():
     cmd=command_preview(detail.get('command') if detail else '')
     exact=(('ID: '+aid+'\nRESULT: '+result+'\nSHELL: '+str(detail.get('shell') or '-')+'\n\n'+str(detail.get('command') or '(command not retained)'))
            if detail else 'ID: '+aid+'\nRESULT: '+result)
+    # The global sender latch may be left over from an earlier operation.
+    # Show the durable state of the selected receipt, never infer submission.
+    if delivery_phase:
+        exact+='\nDELIVERY PHASE: '+delivery_phase
     if delivery_blocked:
-        exact+='\nDELIVERY BLOCKED: '+delivery_error
+        exact+='\nLAST SENDER DIAGNOSTIC: '+delivery_error
+    if outstanding_count:
+        exact+='\nUNRESOLVED DELIVERIES: '+str(outstanding_count)
     phase_line=(phase+' • '+('running' if live else 'not running')+' • result '+result)
-    # The durable delivery phase, not a potentially stale runner error,
-    # decides whether a saved ChatGPT draft is awaiting send-only recovery.
-    if result=='SEND_PENDING' and delivery_phase=='SEND_PENDING':
-        phase_line='CHAT SEND PENDING • saved draft awaiting verified send-only retry'
-    elif delivery_blocked:
-        phase_line='CHATGPT OUTBOX HELD • '+delivery_error[:70]
-    elif phase=='AWAITING_TEXT_FIELD':
-        phase_line='OUTPUT QUEUED • waiting for focused text field'
+    if title in ('OFF','OFFLINE','STOPPED','STALLED','RUNNING'):
+        # A real engine failure, active operation or operator stop takes priority.
+        pass
+    elif delivery_phase=='SEND_PENDING':
+        phase_line='Send pending • verified draft'
+    elif delivery_phase=='SUBMIT_UNCERTAIN':
+        phase_line='Delivery unconfirmed • not resent'
+    elif delivery_phase=='PRE_SUBMIT_FAILED':
+        phase_line='Delivery paused • operator action required'
+    elif phase=='AWAITING_TEXT_FIELD' and delivery_phase=='READY':
+        phase_line='Output queued • waiting for text field'
     elif phase=='WAITING_FOR_CHATGPT_APP':
-        phase_line='UI SOURCE NOT OPEN • foreground sender READY'
+        phase_line='Reader waiting for ChatGPT'
     elif outstanding_count:
-        phase_line='CHATGPT OUTBOX HISTORY • '+str(outstanding_count)+' unresolved'
+        phase_line=str(outstanding_count)+' pending or unresolved deliveries'
+    elif delivery_phase in ('SUBMITTED','TEXT_INSERTED','ABORTED'):
+        phase_line={'SUBMITTED':'Delivery confirmed','TEXT_INSERTED':'Text inserted',
+                    'ABORTED':'Delivery closed'}[delivery_phase]
+    elif delivery_blocked:
+        phase_line='Previous sender diagnostic • see details'
+    else:
+        phase_line='Ready • '+('Auto Read on' if report.get('auto_read',True) else 'Auto Read off')
     return {
         'online':live,'title':title,
         'title_phase':title,
@@ -902,7 +909,7 @@ def run_ui():
 
     native_view={"snap":None}
     last_read_target={"hwnd":0,"seen":0.0}
-    manual_read={"id":None,"since":0.0,"result":None}
+    manual_read={"id":None,"since":0.0,"result":None,"reason":None}
     def force_read_selected():
         if manual_read["id"] and manual_read["result"] is None:
             return
@@ -910,6 +917,7 @@ def run_ui():
             manual_read["id"]=force_read_from_last_foreground(native_view.get("snap") or {},last_read_target)
             manual_read["since"]=time.monotonic()
             manual_read["result"]=None
+            manual_read["reason"]=None
         except (RuntimeError,ValueError,OSError) as exc:
             messagebox.showwarning("FORCE READ",str(exc)[:250],parent=root)
     force_read_btn.configure(command=force_read_selected)
@@ -1113,12 +1121,18 @@ def run_ui():
             receipt=read_json(native.FORCE_READ_RECEIPTS/(manual_read["id"]+".json"),None)
             if isinstance(receipt,dict) and receipt.get("id")==manual_read["id"]:
                 manual_read["result"]=str(receipt.get("result") or "UNKNOWN")
+                manual_read["reason"]=receipt.get("reason_code")
                 manual_read["since"]=time.monotonic()
         snap=snapshot()
         if snap.get('native_mode'):
             native_view["snap"]=snap
             if manual_read["result"] and time.monotonic()-manual_read["since"]<12:
-                snap['phase']="FORCE READ • "+manual_read["result"]
+                read_notice="Force Read: "+manual_read["result"].replace("_"," ").lower()
+                if manual_read["reason"]:
+                    read_notice+=" ("+str(manual_read["reason"])+")"
+                snap['exact']+='\n'+read_notice
+                if snap['title']=='READY':
+                    snap['phase']=read_notice[:80]
             owner_lock_btn.configure(text='OWNER LOCK: N/A',state='disabled',bg='#3c4043')
             gear_btn.configure(state='normal')
             armed=bool(snap.get('native_armed'))
@@ -1129,9 +1143,7 @@ def run_ui():
             destination_ready=(snap.get("native_phase") in
                                ("BASELINED","IDLE","EXECUTING","DELIVERING",
                                 "FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",
-                                "WAITING_FOR_CHATGPT_APP") or
-                               (snap.get("native_phase")=="DELIVERY_BLOCKED" and
-                                snap.get("native_delivery_phase")=="PRE_SUBMIT_FAILED"))
+                                "WAITING_FOR_CHATGPT_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"))
             go_btn.configure(text="GO…" if go_state["busy"] else
                              ("GO ✓" if go_state["ready"] and snap["online"] and
                               armed and destination_ready else
