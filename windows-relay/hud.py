@@ -635,8 +635,16 @@ def run_ui():
     force_abort_btn.grid(row=1,column=1,sticky="w",padx=(7,0))
     relay=tk.Label(panel,text="Relay …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
     relay.pack(fill="x",pady=(1,0))
-    browser=tk.Label(panel,text="Browser …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
-    browser.pack(fill="x")
+    output_row=tk.Frame(panel,bg=PANEL)
+    output_row.pack(fill="x")
+    browser=tk.Label(output_row,text="Output: auto",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
+    browser.pack(side="left",fill="x",expand=True)
+    auto_output_btn=tk.Button(output_row,text="AUTO",font=("Segoe UI",8,"bold"),bg="#3c4043",fg=FG,
+                              bd=0,padx=6,pady=0,cursor="hand2")
+    auto_output_btn.pack(side="right",padx=(4,0))
+    select_output_btn=tk.Button(output_row,text="SELECT OUTPUT",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
+                                bd=0,padx=6,pady=0,cursor="hand2")
+    select_output_btn.pack(side="right")
     phase=tk.Label(panel,text="Phase …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
     phase.pack(fill="x")
     action=tk.Label(panel,text="Action …",font=("Segoe UI",8),bg=PANEL,fg=MUTED,anchor="w")
@@ -908,6 +916,85 @@ def run_ui():
     go_btn.configure(command=on_go)
 
     native_view={"snap":None}
+    output_path=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"GPTWindowsRelayDesktop"/"output-target.json"
+    output_capture={"busy":False,"deadline":0.0,"notice":""}
+    output_results=queue.Queue()
+
+    def write_output_policy(policy):
+        output_path.parent.mkdir(parents=True,exist_ok=True)
+        temp=output_path.with_name("output-target."+str(os.getpid())+".tmp")
+        temp.write_text(json.dumps(policy,separators=(",",":")),encoding="utf-8")
+        os.replace(temp,output_path)
+
+    def select_output():
+        if output_capture["busy"]:return
+        try:
+            # Pause new foreground writes before the operator moves focus.
+            write_output_policy({"version":1,"mode":"selecting"})
+        except OSError as exc:
+            messagebox.showerror("Select output",str(exc),parent=root)
+            return
+        output_capture.update(busy=True,deadline=time.monotonic()+4.0,notice="")
+        def launch_capture():
+            def worker():
+                try:
+                    ps=Path(os.environ.get("SystemRoot",r"C:\Windows"))/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+                    sender=Path(__file__).resolve().parent/"tools"/"Send-Foreground-TextResult.ps1"
+                    p=subprocess.run([str(ps),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+                                      "-STA","-File",str(sender),"-CaptureOutputTarget"],
+                                     capture_output=True,text=True,encoding="utf-8",errors="replace",
+                                     timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                    if p.returncode:
+                        raise RuntimeError((p.stdout or p.stderr or "FIELD_NOT_VERIFIED").strip()[-100:])
+                    target=json.loads(p.stdout.strip())
+                    if (target.get("mode")!="selected" or not target.get("hwnd") or
+                        not target.get("pid") or not target.get("started") or not target.get("field") or
+                        int(target["pid"])==os.getpid()):
+                        raise RuntimeError("Select an external writable field")
+                    output_results.put(("selected",target))
+                except Exception as exc:
+                    output_results.put(("blocked",str(exc)[:120]))
+            threading.Thread(target=worker,name="courier-output-selection",daemon=True).start()
+        root.after(4000,launch_capture)
+
+    def auto_output():
+        if output_capture["busy"]:return
+        try:
+            write_output_policy({"version":1,"mode":"auto"})
+            output_capture["notice"]=""
+        except OSError as exc:
+            messagebox.showerror("Automatic output",str(exc),parent=root)
+
+    def output_status():
+        try:
+            kind,value=output_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            output_capture["busy"]=False
+            try:
+                if kind=="selected":
+                    write_output_policy(value)
+                    output_capture["notice"]=""
+                else:
+                    write_output_policy({"version":1,"mode":"blocked"})
+                    output_capture["notice"]=value
+            except OSError as exc:
+                output_capture["notice"]="Selection save failed: "+str(exc)[:70]
+        policy=read_json(output_path,{"mode":"auto"}) or {"mode":"blocked"}
+        select_output_btn.configure(state="disabled" if output_capture["busy"] else "normal")
+        auto_output_btn.configure(state="disabled" if output_capture["busy"] else "normal")
+        if output_capture["busy"]:
+            seconds=max(0,int(output_capture["deadline"]-time.monotonic()+0.99))
+            return f"Click output field ({seconds}s)" if seconds else "Verifying selected field…"
+        if policy.get("mode")=="selected":
+            return "Output: "+str(policy.get("app","selected"))[:20]+" • selected"
+        if policy.get("mode")!="auto":
+            return "Output: select again / AUTO"
+        return "Output: foreground auto-detect"
+
+    select_output_btn.configure(command=select_output)
+    auto_output_btn.configure(command=auto_output)
     last_read_target={"hwnd":0,"seen":0.0}
     manual_read={"id":None,"since":0.0,"result":None,"reason":None}
     def force_read_selected():
@@ -1180,12 +1267,16 @@ def run_ui():
             force_abort_btn.configure(state='normal' if delivery_phase in ('READY','PRE_SUBMIT_FAILED') else 'disabled')
             clear_queue_check.configure(state='normal')
             title.configure(text=snap['title'],fg=colors.get(snap.get('title_phase',snap['title']),GOOD))
-            relay.configure(text=snap['backend']); browser.configure(text=snap['browser'])
+            relay.configure(text=snap['backend']); browser.configure(text=output_status())
+            if output_capture["notice"]:
+                snap["exact"]+="\nOUTPUT SELECTION: "+output_capture["notice"]
             phase.configure(text=snap['phase']); action.configure(text=snap['action'][:86])
             preview.configure(text=snap['preview']); set_details(snap['exact'])
             root.after(500,refresh)
             return
         gear_btn.configure(state='disabled')
+        select_output_btn.configure(state='disabled')
+        auto_output_btn.configure(state='disabled')
         debug_test_btn.configure(state='disabled')
         debug_copy_btn.configure(state='disabled')
         debug_routes_btn.configure(state='disabled')

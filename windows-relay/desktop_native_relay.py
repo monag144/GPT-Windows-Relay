@@ -798,7 +798,7 @@ def deliver(state: wr.State, aid: str):
             # counting a delivery attempt or creating a hold.
             state.defer_outbound_delivery(aid)
             status_update(phase="AWAITING_TEXT_FIELD", last_action=aid,
-                          last_result="READY", last_delivery_stage="NO_TARGET",
+                          last_result="READY", last_delivery_stage=stage,
                           last_delivery_error=None)
             note("NATIVE_DELIVERY_WAITING_FOR_TEXT_FIELD=" + aid)
             return
