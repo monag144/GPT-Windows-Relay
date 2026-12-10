@@ -45,12 +45,6 @@ public static class CourierForegroundInput {
         }
         return SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(INPUT)));
     }
-    public static uint TypeEnter(){
-        INPUT[] keys=new INPUT[2];
-        keys[0].type=1; keys[0].U.ki.wVk=0x0D;
-        keys[1].type=1; keys[1].U.ki.wVk=0x0D; keys[1].U.ki.dwFlags=0x0002;
-        return SendInput(2,keys,Marshal.SizeOf(typeof(INPUT)));
-    }
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
@@ -389,16 +383,11 @@ function Test-ChatGPTSubmissionTarget($target){
 function Invoke-ExistingDraftSubmit($target,$send){
     Assert-RunnerAllowed
     Assert-CurrentTarget $target
-    $type=[string]$target.editor.Current.ControlType.ProgrammaticName
-    if($type -eq 'ControlType.Edit' -or $null -eq $send){
-        # Named native ChatGPT composer and exact own receipt are
-        # independently required by the caller. No blind Enter.
-        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ENTER_BEGIN'
-        if([CourierForegroundInput]::TypeEnter() -ne [uint32]2){
-            throw 'SUBMIT_ONLY_ENTER_INCOMPLETE'
-        }
-        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ENTER_COMPLETED'
-        return
+    # A recovered result may ONLY use ChatGPT's explicit, unique Send control.
+    # Enter is not a Send-button substitute and must never create another post.
+    if($null -eq $send){throw 'SUBMIT_ONLY_SEND_CONTROL_NOT_IDENTIFIED'}
+    if(-not $send.Current.IsEnabled -or $send.Current.IsOffscreen){
+        throw 'SUBMIT_ONLY_SEND_CONTROL_NOT_READY'
     }
     $bounds=$send.Current.BoundingRectangle
     $root=$target.window.Current.BoundingRectangle
@@ -417,6 +406,8 @@ function Invoke-ExistingDraftSubmit($target,$send){
         if(-not [CourierForegroundInput]::SetCursorPos($x,$y)){
             throw 'SUBMIT_ONLY_CURSOR_MOVE_FAILED'
         }
+        Assert-RunnerAllowed
+        Assert-CurrentTarget $target
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -464,9 +455,9 @@ function Recover-ExistingChatDraft($target,[string]$marker){
             return
         }
     }
-    # A valid draft can be sent at most twice in this invocation: the
-    # original input is NEVER retyped or passed to any process executor.
-    for($attempt=1;$attempt -le 2;$attempt++){
+    # At most ONE actual Send-button activation for this saved result.
+    # Any unconfirmed outcome stays uncertain; never auto-press Send again.
+    for($attempt=1;$attempt -le 1;$attempt++){
         if(-not (Test-ExactOwnDraft $target $marker)){
             Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
             return
@@ -479,12 +470,11 @@ function Recover-ExistingChatDraft($target,[string]$marker){
             return
         }
         $send=Find-SendButton $target
-        $kind=[string]$target.editor.Current.ControlType.ProgrammaticName
-        $name=[string]$target.editor.Current.Name
-        if($null -eq $send -and $name -notmatch
-            '(?i)ask chatgpt|ask anything|message|prompt|compose'){
+        if($null -eq $send){
+            # No Send click occurred; keep SEND_PENDING and try only after
+            # the application exposes one verified Send control.
             Write-Output 'SENDER_STAGE=SUBMIT_ONLY_SEND_CONTROL_NOT_IDENTIFIED'
-            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
             return
         }
         Write-Output ('SENDER_STAGE=SUBMIT_ONLY_ATTEMPT_'+$attempt)
@@ -512,8 +502,8 @@ function Recover-ExistingChatDraft($target,[string]$marker){
                 return
             }
         }
-        # Retry another Send ONLY if the exact original receipt is STILL
-        # visible in the composer, and no transcript receipt appeared.
+        # The send-control activation has an ambiguous outcome. Do not
+        # retry, even when UIA still shows the draft and no receipt.
     }
     Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RETRY_EXHAUSTED'
     Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
@@ -666,48 +656,52 @@ try{
     }
     Assert-RunnerAllowed
     Assert-CurrentTarget $target
-    $kind=[string]$target.editor.Current.ControlType.ProgrammaticName
-    if($kind -eq 'ControlType.Edit'){
-        # Enter submits only when the same foreground window exposes
-        # exactly one enabled Send/Submit control. Notepad Documents and
-        # terminal editors are not eligible for this shortcut.
-        Write-Output 'SENDER_STAGE=SUBMIT_KEY_BEGIN'
-        Write-Output 'UIA_GUARDED_SUBMIT_ENTER_BEGIN'
-        $submitStarted=$true
-        if([CourierForegroundInput]::TypeEnter() -ne [uint32]2){
-            throw 'FOREGROUND_SUBMIT_ENTER_INCOMPLETE'
+    # A Send is allowed only for the one complete saved message.  ChatGPT
+    # must never receive a partial frame or an Enter keystroke as fallback.
+    if($isChatComposer){
+        if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
+            Write-Output 'RESULT=CHAT_SEND_PENDING'
+            exit 0
         }
-        Write-Output 'SENDER_STAGE=SUBMIT_KEY_COMPLETED'
-    }else{
-        # A rich Document uses an explicit Send control instead of Enter,
-        # which can insert a newline rather than submit.
-        $box=$send.Current.BoundingRectangle
-        $rootBox=$target.window.Current.BoundingRectangle
-        $cx=[int][Math]::Round(($box.Left+$box.Right)/2)
-        $cy=[int][Math]::Round(($box.Top+$box.Bottom)/2)
-        if($cx -lt $rootBox.Left -or $cx -ge $rootBox.Right -or
-           $cy -lt $rootBox.Top -or $cy -ge $rootBox.Bottom){
-            throw 'FOREGROUND_SEND_OUTSIDE_ACTIVE_WINDOW'
+        if(Test-ConversationReceiptNotComposer $target $NativeReceiptMarker){
+            # An independently visible posted receipt makes a further
+            # Send ambiguous even if the editor still shows text.
+            Write-Output 'SENDER_STAGE=CHAT_TRANSCRIPT_ALREADY_HAS_RECEIPT'
+            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            exit 5
         }
-        $cursor=New-Object CourierForegroundInput+POINT
-        if(-not [CourierForegroundInput]::GetCursorPos([ref]$cursor)){
-            throw 'FOREGROUND_CURSOR_UNAVAILABLE'
-        }
-        Write-Output 'SENDER_STAGE=CLICK_BEGIN'
-        Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN'
-        $submitStarted=$true
-        try{
-            if(-not [CourierForegroundInput]::SetCursorPos($cx,$cy)){
-                throw 'FOREGROUND_SEND_CURSOR_FAILURE'
-            }
-            [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 70
-            [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
-        }finally{
-            [void][CourierForegroundInput]::SetCursorPos($cursor.X,$cursor.Y)
-        }
-        Write-Output 'SENDER_STAGE=CLICK_COMPLETED'
     }
+    # Initial submission and send-only recovery use the same explicit
+    # Send control.  Never treat Enter as a substitute for clicking Send.
+    $box=$send.Current.BoundingRectangle
+    $rootBox=$target.window.Current.BoundingRectangle
+    $cx=[int][Math]::Round(($box.Left+$box.Right)/2)
+    $cy=[int][Math]::Round(($box.Top+$box.Bottom)/2)
+    if($cx -lt $rootBox.Left -or $cx -ge $rootBox.Right -or
+       $cy -lt $rootBox.Top -or $cy -ge $rootBox.Bottom){
+        throw 'FOREGROUND_SEND_OUTSIDE_ACTIVE_WINDOW'
+    }
+    $cursor=New-Object CourierForegroundInput+POINT
+    if(-not [CourierForegroundInput]::GetCursorPos([ref]$cursor)){
+        throw 'FOREGROUND_CURSOR_UNAVAILABLE'
+    }
+    Write-Output 'SENDER_STAGE=CLICK_BEGIN'
+    Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN'
+    $submitStarted=$true
+    try{
+        if(-not [CourierForegroundInput]::SetCursorPos($cx,$cy)){
+            throw 'FOREGROUND_SEND_CURSOR_FAILURE'
+        }
+        Assert-CurrentTarget $target
+        [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 70
+        [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
+    }finally{
+        [void][CourierForegroundInput]::SetCursorPos($cursor.X,$cursor.Y)
+    }
+    Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_COMPLETED'
+    Write-Output 'SENDER_STAGE=CLICK_COMPLETED'
     $confirmed=$false
     for($i=0;$i -lt 50;$i++){
         Start-Sleep -Milliseconds 200
@@ -734,6 +728,19 @@ try{
     if($reason -notmatch '^[A-Z0-9_]{3,90}$'){$reason='FOREGROUND_UNCLASSIFIED_ERROR'}
     Write-Output ('HEARTBEAT_ERROR='+$reason)
     if(-not $inputStarted){
+        # These failures occur before ANY mouse-down, so a later attempt
+        # may still click this same verified draft without risking a retry
+        # of a click that might already have reached ChatGPT.
+        if($SubmitExistingOnly -and $reason -in @(
+            'SUBMIT_ONLY_SEND_CONTROL_NOT_IDENTIFIED',
+            'SUBMIT_ONLY_SEND_CONTROL_NOT_READY',
+            'SUBMIT_ONLY_BUTTON_OUTSIDE_WINDOW',
+            'SUBMIT_ONLY_CURSOR_UNAVAILABLE',
+            'SUBMIT_ONLY_CURSOR_MOVE_FAILED')){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_CLICK_CONFIRMED'
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
+            exit 0
+        }
         if($reason -in @('FOREGROUND_TARGET_CHANGED_DURING_INPUT',
                         'FOCUSED_EDITOR_CHANGED_DURING_INPUT',
                         'OPERATOR_AUTO_SEND_NOT_ARMED',
