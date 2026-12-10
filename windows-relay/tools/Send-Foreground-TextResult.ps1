@@ -351,21 +351,69 @@ function Test-ConversationReceiptNotComposer($target,[string]$marker){
     return $false
 }
 
+function ConvertTo-CourierFrameComparison([string]$frame){
+    # Compare full lexical JSON tokens; ignore only inter-token whitespace.
+    $open='[GPT_WINDOWS_RESULT]'
+    $close='[/GPT_WINDOWS_RESULT]'
+    $frame=$frame.Trim()
+    if(-not $frame.StartsWith($open,[StringComparison]::Ordinal) -or
+       -not $frame.EndsWith($close,[StringComparison]::Ordinal) -or
+       $frame.Length -le ($open.Length+$close.Length)){return $null}
+    $body=$frame.Substring($open.Length,$frame.Length-$open.Length-$close.Length)
+    $tokens=New-Object System.Collections.Generic.List[string]
+    $end=0
+    foreach($m in [regex]::Matches($body,'\G(?:"(?:\\.|[^"\\])*"|[ \t\r\n]+|[{}\[\],:]|[^" \t\r\n{}\[\],:]+)')){
+        if($m.Index -ne $end){return $null}
+        $end=$m.Index+$m.Length
+        if($m.Value -notmatch '^[ \t\r\n]+$'){[void]$tokens.Add($m.Value)}
+    }
+    if($end -ne $body.Length -or $tokens.Count -eq 0){return $null}
+    return [string]::Join([string][char]31,$tokens.ToArray())
+}
+
+function Get-CourierDraftState([string]$expected,[string[]]$reads){
+    $matching=0
+    $conflicting=0
+    foreach($body in $reads){
+        if(Test-EmptyOrPlaceholder $body){continue}
+        $candidate=ConvertTo-CourierFrameComparison $body
+        if($null -ne $candidate -and $candidate -ceq $expected){$matching++}
+        else{$conflicting++}
+    }
+    if($matching -gt 0 -and $conflicting -eq 0){return 'MATCH'}
+    if($matching -gt 0){return 'CONFLICT'}
+    if($conflicting -gt 0){return 'MISMATCH'}
+    return 'NO_READ'
+}
+
 function Test-ExactOwnDraft($target,[string]$marker){
-    if(-not (Test-EditorContainsMarker $target $marker)){return $false}
-    # Do not submit a mixed human draft: both frame delimiters and the
-    # matching unique receipt must be visible in the same writable editor.
+    $script:exactDraftState='READ_UNAVAILABLE'
     try{
-        $body=Read-EditorText $target
-        if(-not $body.Contains($marker) -or
-           -not $body.Contains('[GPT_WINDOWS_RESULT]') -or
-           -not $body.Contains('[/GPT_WINDOWS_RESULT]')){return $false}
-        # A nonce embedded in a user's mixed/edited draft isn't permission
-        # to hit Enter. Match the exact saved frame, permitting only line
-        # wrapping/whitespace normalization of the UIA representation.
-        $observed=($body -replace '\s+',' ').Trim()
-        $expected=($script:wire -replace '\s+',' ').Trim()
-        return ($observed -ceq $expected)
+        Assert-CurrentTarget $target
+        if(-not $script:wire.Contains($marker)){return $false}
+        $expected=ConvertTo-CourierFrameComparison $script:wire
+        if([string]::IsNullOrEmpty($expected)){return $false}
+        # Inspect both fresh patterns on the pinned, focused editor. A
+        # placeholder does not outweigh a full frame; conflicting text blocks.
+        $reads=@()
+        $v=$null
+        $t=$null
+        try{
+            if($target.editor.TryGetCurrentPattern(
+               [System.Windows.Automation.ValuePattern]::Pattern,[ref]$v) -and
+               -not $v.Current.IsReadOnly){
+                $reads+=([string]$v.Current.Value)
+            }
+        }catch{}
+        try{
+            if($target.editor.TryGetCurrentPattern(
+               [System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){
+                $reads+=([string]$t.DocumentRange.GetText(-1))
+            }
+        }catch{}
+        Assert-CurrentTarget $target
+        $script:exactDraftState=Get-CourierDraftState $expected $reads
+        return ($script:exactDraftState -ceq 'MATCH')
     }catch{return $false}
 }
 
@@ -408,6 +456,10 @@ function Invoke-ExistingDraftSubmit($target,$send){
         }
         Assert-RunnerAllowed
         Assert-CurrentTarget $target
+        if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            throw 'SUBMIT_ONLY_DRAFT_CHANGED_BEFORE_CLICK'
+        }
+        $script:submitStarted=$true
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -424,36 +476,33 @@ function Recover-ExistingChatDraft($target,[string]$marker){
         Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         return
     }
-    # Read-only receipt reconciliation happens BEFORE any keyboard event.
-    if(-not (Test-EditorContainsMarker $target $marker)){
-        if(Test-ConversationReceiptNotComposer $target $marker){
-            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ALREADY_IN_TRANSCRIPT'
-            Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-        }else{
-            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_OWN_DRAFT'
-            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
-        }
-        return
-    }
-    if(-not (Test-ExactOwnDraft $target $marker)){
-        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT'
-        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-        return
-    }
-    # Before another Enter, allow a previously initiated send to settle.
-    # A slow ChatGPT response must not trigger an immediate duplicate.
+    # SEND_PENDING has no prior automatic Send activation. Allow fresh UIA
+    # reads to settle, without delaying an already verified complete draft.
+    $exact=$false
+    $sawOwnMarker=$false
     for($settle=0;$settle -lt 10;$settle++){
-        Start-Sleep -Milliseconds 250
+        if(Test-ExactOwnDraft $target $marker){$exact=$true;break}
+        if(Test-EditorContainsMarker $target $marker){$sawOwnMarker=$true}
+        if($settle -lt 9){Start-Sleep -Milliseconds 250}
+    }
+    if(-not $exact){
         if(-not (Test-EditorContainsMarker $target $marker)){
             if(Test-ConversationReceiptNotComposer $target $marker){
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ALREADY_IN_TRANSCRIPT'
                 Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-            }else{
+            }elseif($sawOwnMarker){
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_DISAPPEARED_UNCONFIRMED'
                 Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            }else{
+                Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_OWN_DRAFT'
+                Write-Output 'RESULT=FOREGROUND_NO_TARGET'
             }
-            return
+        }else{
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT'
+            Write-Output ('SENDER_STAGE=SUBMIT_ONLY_DRAFT_READ_'+$script:exactDraftState)
+            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
         }
+        return
     }
     # At most ONE actual Send-button activation for this saved result.
     # Any unconfirmed outcome stays uncertain; never auto-press Send again.
@@ -479,33 +528,32 @@ function Recover-ExistingChatDraft($target,[string]$marker){
         }
         Write-Output ('SENDER_STAGE=SUBMIT_ONLY_ATTEMPT_'+$attempt)
         Invoke-ExistingDraftSubmit $target $send
+        $draftCleared=$false
+        $verificationFailed=$false
         for($tick=0;$tick -lt 45;$tick++){
             Start-Sleep -Milliseconds 200
             try{
                 $draftPresent=Test-EditorContainsMarker $target $marker
-                if(-not $draftPresent -and (Test-ConversationReceiptNotComposer $target $marker)){
-                    Write-Output 'SENDER_STAGE=CONFIRMED_IN_CONVERSATION'
-                    Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-                    return
-                }
                 if(-not $draftPresent){
-                    # Draft cleared but UIA transcript not yet caught up:
-                    # this is uncertain, and another Enter may create a
-                    # duplicate or send an unrelated draft.
-                    Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_CLEARED_UNCONFIRMED'
-                    Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-                    return
+                    $draftCleared=$true
+                    if(Test-ConversationReceiptNotComposer $target $marker){
+                        Write-Output 'SENDER_STAGE=CONFIRMED_IN_CONVERSATION'
+                        Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
+                        return
+                    }
+                    # Clearance can precede transcript hydration. Continue
+                    # read-only verification, never another click.
                 }
-            }catch{
-                Write-Output 'SENDER_STAGE=SUBMIT_ONLY_VERIFICATION_UNAVAILABLE'
-                Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-                return
-            }
+            }catch{$verificationFailed=$true}
         }
-        # The send-control activation has an ambiguous outcome. Do not
-        # retry, even when UIA still shows the draft and no receipt.
+        if($draftCleared){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_CLEARED_UNCONFIRMED'
+        }elseif($verificationFailed){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_VERIFICATION_UNAVAILABLE'
+        }else{
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RETRY_EXHAUSTED'
+        }
     }
-    Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RETRY_EXHAUSTED'
     Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
 }
 
@@ -597,11 +645,11 @@ try{
     if([CourierForegroundInput]::InputSize() -ne $requiredSize){
         throw 'FOREGROUND_INPUT_STRUCT_SIZE_INVALID'
     }
-    # Chat textbox newlines may act as Enter and send partial JSON.
-    # Collapse frame whitespace only in Edit controls; Document preserves it.
+    # JSON string line breaks are escaped. Flatten transport CR/LF in
+    # chat composers, including rich Documents; never change the saved wire.
     $inputText=$script:wire
-    if([string]$target.editor.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'){
-        $inputText=$inputText.Replace("`r",' ').Replace("`n",' ')
+    if($isChatComposer -or [string]$target.editor.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'){
+        $inputText=$inputText -replace '[\r\n]+',' '
     }
     Assert-CurrentTarget $target
     $inputStarted=$true
@@ -621,6 +669,15 @@ try{
     for($i=0;$i -lt 40;$i++){
         Start-Sleep -Milliseconds 150
         try{
+            if($isChatComposer){
+                if(Test-ExactOwnDraft $target $NativeReceiptMarker){
+                    $matched=$true
+                    Write-Output 'SENDER_STAGE=EDITOR_TEXT_MARKER_VERIFIED'
+                    Write-Output 'SENDER_STAGE=EDITOR_EXACT_FRAME_VERIFIED'
+                    break
+                }
+                continue
+            }
             if(Test-EditorContainsMarker $target $NativeReceiptMarker){
                 $matched=$true
                 Write-Output 'SENDER_STAGE=EDITOR_TEXT_MARKER_VERIFIED'
@@ -640,7 +697,16 @@ try{
             }
         }catch{}
     }
-    if(-not $matched){throw 'FOREGROUND_INSERTION_NOT_VERIFIED'}
+    if(-not $matched){
+        if($isChatComposer -and ((Test-EditorContainsMarker $target $NativeReceiptMarker) -or
+                                  ($null -ne (Find-SendButton $target)))){
+            Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
+            Write-Output ('SENDER_STAGE=CHAT_DRAFT_READ_'+$script:exactDraftState)
+            Write-Output 'RESULT=CHAT_SEND_PENDING'
+            exit 0
+        }
+        throw 'FOREGROUND_INSERTION_NOT_VERIFIED'
+    }
     Write-Output 'SENDER_STAGE=TEXT_INSERTION_VERIFIED'
     $send=if($allowSubmit){Find-SendButton $target}else{$null}
     if($null -eq $send){
@@ -693,7 +759,11 @@ try{
         if(-not [CourierForegroundInput]::SetCursorPos($cx,$cy)){
             throw 'FOREGROUND_SEND_CURSOR_FAILURE'
         }
+        Assert-RunnerAllowed
         Assert-CurrentTarget $target
+        if($isChatComposer -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            throw 'CHAT_DRAFT_CHANGED_BEFORE_CLICK'
+        }
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -727,6 +797,10 @@ try{
     $reason=$_.Exception.Message
     if($reason -notmatch '^[A-Z0-9_]{3,90}$'){$reason='FOREGROUND_UNCLASSIFIED_ERROR'}
     Write-Output ('HEARTBEAT_ERROR='+$reason)
+    if($submitStarted){
+        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+        exit 5
+    }
     if(-not $inputStarted){
         # These failures occur before ANY mouse-down, so a later attempt
         # may still click this same verified draft without risking a retry
@@ -750,10 +824,6 @@ try{
         }
         Write-Output 'RESULT=HEARTBEAT_FAILED_NO_CONFIRMED_DELIVERY'
         exit 1
-    }
-    if($submitStarted){
-        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-        exit 5
     }
     # Input may be partially visible; never automatically replay this frame.
     Write-Output 'RESULT=FOREGROUND_INSERTION_UNCERTAIN_NO_RETRY'
