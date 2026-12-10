@@ -2,12 +2,13 @@
 # Sends the already-owned native result to the focused writable text field.
 # App-independent text insertion; Send button activation is only attempted
 # when there is a unique explicit Send/Submit button in the same window.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Deliver')]
 param(
-    [Parameter(Mandatory=$true)][string]$NativeResultPath,
-    [Parameter(Mandatory=$true)][string]$NativeActionId,
-    [Parameter(Mandatory=$true)][string]$NativeReceiptMarker,
-    [switch]$SubmitExistingOnly
+    [Parameter(Mandatory=$true,ParameterSetName='Deliver')][string]$NativeResultPath,
+    [Parameter(Mandatory=$true,ParameterSetName='Deliver')][string]$NativeActionId,
+    [Parameter(Mandatory=$true,ParameterSetName='Deliver')][string]$NativeReceiptMarker,
+    [Parameter(ParameterSetName='Deliver')][switch]$SubmitExistingOnly,
+    [Parameter(Mandatory=$true,ParameterSetName='Capture')][switch]$CaptureOutputTarget
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -85,6 +86,13 @@ function Test-EligibleEditor($window,$node){
         $supportsText=$node.TryGetCurrentPattern(
             [System.Windows.Automation.TextPattern]::Pattern,[ref]$text)
         if($supportsValue -and $value.Current.IsReadOnly){return $false}
+        if($supportsText){
+            try{
+                $readonly=$text.DocumentRange.GetAttributeValue(
+                    [System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+                if($readonly -is [bool] -and $readonly){return $false}
+            }catch{}
+        }
         return ($supportsValue -or $supportsText)
     }catch{
         return $false
@@ -92,7 +100,10 @@ function Test-EligibleEditor($window,$node){
 }
 
 function Focus-CandidateEditor($window,$editor,[IntPtr]$handle){
-    if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
+    Assert-RunnerAllowed
+    Assert-OutputPolicyUnchanged
+    if([CourierForegroundInput]::GetForegroundWindow() -ne $handle -or
+       -not (Test-EligibleEditor $window $editor)){return $false}
     $expected=($editor.GetRuntimeId() -join ',')
     try{
         $editor.SetFocus()
@@ -106,15 +117,29 @@ function Focus-CandidateEditor($window,$editor,[IntPtr]$handle){
     # center of the VERIFIED editor, not any screen coordinate guessed from
     # a specific application's geometry or the Enter/Send control.
     if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
-    $bounds=$editor.Current.BoundingRectangle
-    $x=[int][Math]::Round(($bounds.Left+$bounds.Right)/2)
-    $y=[int][Math]::Round(($bounds.Top+$bounds.Bottom)/2)
+    # A provider's clickable point must actually hit this editor (or its
+    # descendant). Never click through a HUD, dialog or overlapping control.
+    $point=New-Object System.Windows.Point
+    if(-not $editor.TryGetClickablePoint([ref]$point)){return $false}
+    $x=[int][Math]::Round($point.X)
+    $y=[int][Math]::Round($point.Y)
+    $hit=[System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    $hitEditor=$false
+    for($depth=0;$depth -lt 60 -and $null -ne $hit;$depth++){
+        if(($hit.GetRuntimeId() -join ',') -ceq $expected){$hitEditor=$true;break}
+        $hit=$walker.GetParent($hit)
+    }
+    if(-not $hitEditor){return $false}
     $root=$window.Current.BoundingRectangle
     if($x -lt $root.Left -or $x -ge $root.Right -or
        $y -lt $root.Top -or $y -ge $root.Bottom){return $false}
     $saved=New-Object CourierForegroundInput+POINT
     if(-not [CourierForegroundInput]::GetCursorPos([ref]$saved)){return $false}
     try{
+        Assert-RunnerAllowed
+        Assert-OutputPolicyUnchanged
+        if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
         if(-not [CourierForegroundInput]::SetCursorPos($x,$y)){return $false}
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 45
@@ -129,15 +154,165 @@ function Focus-CandidateEditor($window,$editor,[IntPtr]$handle){
             ($focused.GetRuntimeId() -join ',') -ceq $expected)
 }
 
-function Get-ForegroundEditable {
+$script:outputTargetPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\output-target.json'
+$script:outputPolicyRaw=$null
+$script:outputPolicy=$null
+$script:targetProbe='NO_ELIGIBLE_EDITOR'
+
+function Get-OutputPolicyRaw {
+    if(-not (Test-Path -LiteralPath $script:outputTargetPath)){return ''}
+    return [IO.File]::ReadAllText($script:outputTargetPath)
+}
+
+function Initialize-OutputPolicy {
+    $script:outputPolicyRaw=Get-OutputPolicyRaw
+    if($script:outputPolicyRaw -eq ''){
+        $script:outputPolicy=@{mode='auto'}
+    }else{
+        $script:outputPolicy=$script:outputPolicyRaw | ConvertFrom-Json
+    }
+    if($script:outputPolicy.mode -notin @('auto','selected','selecting','blocked')){
+        throw 'OUTPUT_POLICY_INVALID'
+    }
+}
+
+function Assert-OutputPolicyUnchanged {
+    if($null -ne $script:outputPolicyRaw -and
+       (Get-OutputPolicyRaw) -cne $script:outputPolicyRaw){
+        throw 'OUTPUT_SELECTION_CHANGED'
+    }
+}
+
+function Get-OutputIdentity($target){
+    $p=Get-Process -Id ([int]$target.window.Current.ProcessId) -ErrorAction Stop
+    $identity=if($target.native){'hwnd:'+([IntPtr]$target.nativeHwnd).ToInt64()}
+              else{'uia:'+$target.runtimeId}
+    return [ordered]@{version=1;mode='selected';hwnd=([IntPtr]$target.handle).ToInt64();
+        pid=$p.Id;started=$p.StartTime.ToUniversalTime().Ticks.ToString();
+        field=$identity;app=$p.ProcessName}
+}
+
+function Test-SelectedOutput($target){
+    Assert-OutputPolicyUnchanged
+    if($script:outputPolicy.mode -eq 'auto'){return $true}
+    if($script:outputPolicy.mode -ne 'selected'){return $false}
+    $actual=Get-OutputIdentity $target
+    $wanted=$script:outputPolicy
+    return ($actual.hwnd -eq $wanted.hwnd -and $actual.pid -eq $wanted.pid -and
+        $actual.started -ceq [string]$wanted.started -and $actual.field -ceq [string]$wanted.field)
+}
+
+function Resolve-FocusedNativeOutput($window,[IntPtr]$hwnd,$proc,[switch]$AllowUnique,[IntPtr]$SelectedChild=[IntPtr]::Zero){
+    # An opaque ChatGPT host HWND is not a proven chat composer. Native
+    # fallback is only a text insertion route for ordinary native editors.
+    if($null -eq $proc -or $proc.ProcessName -ieq 'ChatGPT'){return $null}
+    if(-not ('CourierNativeEditor' -as [type])){
+        . (Join-Path $PSScriptRoot 'Courier-NativeEditor.ps1')
+    }else{
+        # The helper defines PowerShell functions in its caller scope.
+        # Native resolution below deliberately uses only the loaded type.
+    }
+    $child=[CourierNativeEditor]::FocusedChild($hwnd)
+    if($SelectedChild -ne [IntPtr]::Zero){
+        if(-not [CourierNativeEditor]::Writable($hwnd,$SelectedChild)){return $null}
+        $child=$SelectedChild
+    }elseif(-not [CourierNativeEditor]::Writable($hwnd,$child)){
+        if(-not $AllowUnique){return $null}
+        $choices=@([CourierNativeEditor]::Children($hwnd,'EDIT'))
+        if($choices.Count -ne 1){return $null}
+        $child=[IntPtr]$choices[0]
+    }
+    if(-not [CourierNativeEditor]::Writable($hwnd,$child)){return $null}
+    if([CourierNativeEditor]::FocusedChild($hwnd) -ne $child){
+        Assert-RunnerAllowed
+        Assert-OutputPolicyUnchanged
+        # SetFocus via UIA, if exposed, rather than a coordinate guess.
+        try{
+            $element=[System.Windows.Automation.AutomationElement]::FromHandle($child)
+            $element.SetFocus()
+            Start-Sleep -Milliseconds 100
+        }catch{}
+        if([CourierForegroundInput]::GetForegroundWindow() -ne $hwnd -or
+           [CourierNativeEditor]::FocusedChild($hwnd) -ne $child){
+            $script:targetProbe='NATIVE_EDITOR_FOCUS_NOT_VERIFIED'
+            return $null
+        }
+        $script:autoFocused=$true
+    }
+    $script:targetProbe='NATIVE_FOCUSED_EDITOR'
+    return @{window=$window;editor=$null;handle=$hwnd;native=$true;
+             nativeHwnd=$child;runtimeId='native';hasValue=$false;hasText=$false}
+}
+
+function Get-SelectedOutputEditable {
+    $wanted=$script:outputPolicy
+    $hwnd=[CourierForegroundInput]::GetForegroundWindow()
+    # Never activate a background app or substitute a different field.
+    if($hwnd -eq [IntPtr]::Zero -or $hwnd.ToInt64() -ne [long]$wanted.hwnd){
+        $script:targetProbe='SELECTED_WINDOW_NOT_FOREGROUND'
+        return $null
+    }
+    $window=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if($null -eq $window){return $null}
+    $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction Stop
+    if($proc.Id -ne [int]$wanted.pid -or
+       $proc.StartTime.ToUniversalTime().Ticks.ToString() -cne [string]$wanted.started){
+        $script:targetProbe='SELECTED_WINDOW_EXPIRED'
+        return $null
+    }
+    if($proc.ProcessName -match '^(?i:cmd|powershell|pwsh|windowsterminal|openconsole|conhost|wt)$'){
+        $script:targetProbe='PROTECTED_OR_UNKNOWN_APP'
+        return $null
+    }
+    if([string]$wanted.field -match '^hwnd:([0-9]+)$'){
+        $child=[IntPtr]([long]$Matches[1])
+        return (Resolve-FocusedNativeOutput $window $hwnd $proc -SelectedChild $child)
+    }
+    if([string]$wanted.field -notmatch '^uia:'){
+        $script:targetProbe='SELECTED_FIELD_EXPIRED'
+        return $null
+    }
+    $expected=([string]$wanted.field).Substring(4)
+    $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
+    if((Test-EligibleEditor $window $focused) -and
+       ($focused.GetRuntimeId() -join ',') -ceq $expected){
+        return (Get-ForegroundEditable -FocusedOnly)
+    }
+    $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                           [System.Windows.Automation.Condition]::TrueCondition)
+    $found=@(foreach($node in $nodes){
+        try{
+            if(($node.GetRuntimeId() -join ',') -ceq $expected -and
+               (Test-EligibleEditor $window $node)){$node}
+        }catch{}
+    })
+    if($found.Count -ne 1){
+        $script:targetProbe='SELECTED_FIELD_EXPIRED'
+        return $null
+    }
+    if(-not (Focus-CandidateEditor $window $found[0] $hwnd)){
+        $script:targetProbe='SELECTED_FIELD_FOCUS_FAILED'
+        return $null
+    }
+    $script:autoFocused=$true
+    $target=Get-ForegroundEditable -FocusedOnly
+    if($null -eq $target -or -not (Test-SelectedOutput $target)){
+        $script:targetProbe='SELECTED_FIELD_FOCUS_FAILED'
+        return $null
+    }
+    return $target
+}
+
+function Get-ForegroundEditable([switch]$FocusedOnly) {
     $hwnd=[CourierForegroundInput]::GetForegroundWindow()
     if($hwnd -eq [IntPtr]::Zero){return $null}
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if($null -eq $window){return $null}
     # Terminal text panes must not execute result-body code as keystrokes.
     $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
-    if($proc -and $proc.ProcessName -match
+    if($null -eq $proc -or $proc.ProcessName -match
        '^(?i:cmd|powershell|pwsh|windowsterminal|openconsole|conhost|wt)$'){
+        $script:targetProbe='PROTECTED_OR_UNKNOWN_APP'
         return $null
     }
     $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
@@ -145,6 +320,13 @@ function Get-ForegroundEditable {
     if(Test-EligibleEditor $window $focused){
         $editor=$focused
     }else{
+        $native=$null
+        try{$native=Resolve-FocusedNativeOutput $window $hwnd $proc}catch{}
+        if($null -ne $native){return $native}
+        if($FocusedOnly){
+            $script:targetProbe='FOCUSED_FIELD_NOT_WRITABLE'
+            return $null
+        }
         # Do not demand an already-clicked composer. Discover a single
         # visible writable Edit/Document target from the FOREGROUND app.
         $all=New-Object System.Collections.ArrayList
@@ -162,8 +344,19 @@ function Get-ForegroundEditable {
         }
         if($named.Count -eq 1){$editor=$named[0]}
         elseif($all.Count -eq 1){$editor=$all[0]}
-        else{return $null}  # Ambiguous fields: never type into a guess.
-        if(-not (Focus-CandidateEditor $window $editor $hwnd)){return $null}
+        elseif($all.Count -eq 0){
+            try{$native=Resolve-FocusedNativeOutput $window $hwnd $proc -AllowUnique}catch{$native=$null}
+            if($null -ne $native){return $native}
+            $script:targetProbe='NO_WRITABLE_EDITOR'
+            return $null
+        }else{
+            $script:targetProbe='MULTIPLE_WRITABLE_EDITORS'
+            return $null
+        }
+        if(-not (Focus-CandidateEditor $window $editor $hwnd)){
+            $script:targetProbe='EDITOR_FOCUS_NOT_VERIFIED'
+            return $null
+        }
         $script:autoFocused=$true
     }
     if([CourierForegroundInput]::GetForegroundWindow() -ne $hwnd -or
@@ -175,6 +368,7 @@ function Get-ForegroundEditable {
     $hasText=$editor.TryGetCurrentPattern(
         [System.Windows.Automation.TextPattern]::Pattern,[ref]$text)
     if($hasValue -and $value.Current.IsReadOnly){return $null}
+    $script:targetProbe='UIA_FOCUSED_EDITOR'
     return @{window=$window;editor=$editor;handle=$hwnd;
              runtimeId=($editor.GetRuntimeId() -join ',');
              value=$value;text=$text;hasValue=$hasValue;hasText=$hasText}
@@ -244,17 +438,28 @@ function Test-EmptyOrPlaceholder([string]$value){
 }
 
 function Assert-CurrentTarget($target){
+    Assert-OutputPolicyUnchanged
     if([CourierForegroundInput]::GetForegroundWindow() -ne $target.handle){
         throw 'FOREGROUND_TARGET_CHANGED_DURING_INPUT'
+    }
+    if($target.native){
+        if(-not [CourierNativeEditor]::Writable($target.handle,$target.nativeHwnd) -or
+           [CourierNativeEditor]::FocusedChild($target.handle) -ne $target.nativeHwnd){
+            throw 'FOCUSED_EDITOR_CHANGED_DURING_INPUT'
+        }
+        if(-not (Test-SelectedOutput $target)){throw 'OUTPUT_SELECTION_CHANGED'}
+        return
     }
     $fresh=[System.Windows.Automation.AutomationElement]::FocusedElement
     if($null -eq $fresh -or -not $fresh.Current.HasKeyboardFocus -or
        ($fresh.GetRuntimeId() -join ',') -cne $target.runtimeId){
         throw 'FOCUSED_EDITOR_CHANGED_DURING_INPUT'
     }
-    if($fresh.Current.IsPassword -or -not $fresh.Current.IsEnabled){
+    if($fresh.Current.IsPassword -or -not $fresh.Current.IsEnabled -or
+       -not (Test-EligibleEditor $target.window $fresh)){
         throw 'FOCUSED_EDITOR_BECAME_PROTECTED'
     }
+    if(-not (Test-SelectedOutput $target)){throw 'OUTPUT_SELECTION_CHANGED'}
 }
 
 function Find-SendButton($target){
@@ -351,21 +556,69 @@ function Test-ConversationReceiptNotComposer($target,[string]$marker){
     return $false
 }
 
+function ConvertTo-CourierFrameComparison([string]$frame){
+    # Compare full lexical JSON tokens; ignore only inter-token whitespace.
+    $open='[GPT_WINDOWS_RESULT]'
+    $close='[/GPT_WINDOWS_RESULT]'
+    $frame=$frame.Trim()
+    if(-not $frame.StartsWith($open,[StringComparison]::Ordinal) -or
+       -not $frame.EndsWith($close,[StringComparison]::Ordinal) -or
+       $frame.Length -le ($open.Length+$close.Length)){return $null}
+    $body=$frame.Substring($open.Length,$frame.Length-$open.Length-$close.Length)
+    $tokens=New-Object System.Collections.Generic.List[string]
+    $end=0
+    foreach($m in [regex]::Matches($body,'\G(?:"(?:\\.|[^"\\])*"|[ \t\r\n]+|[{}\[\],:]|[^" \t\r\n{}\[\],:]+)')){
+        if($m.Index -ne $end){return $null}
+        $end=$m.Index+$m.Length
+        if($m.Value -notmatch '^[ \t\r\n]+$'){[void]$tokens.Add($m.Value)}
+    }
+    if($end -ne $body.Length -or $tokens.Count -eq 0){return $null}
+    return [string]::Join([string][char]31,$tokens.ToArray())
+}
+
+function Get-CourierDraftState([string]$expected,[string[]]$reads){
+    $matching=0
+    $conflicting=0
+    foreach($body in $reads){
+        if(Test-EmptyOrPlaceholder $body){continue}
+        $candidate=ConvertTo-CourierFrameComparison $body
+        if($null -ne $candidate -and $candidate -ceq $expected){$matching++}
+        else{$conflicting++}
+    }
+    if($matching -gt 0 -and $conflicting -eq 0){return 'MATCH'}
+    if($matching -gt 0){return 'CONFLICT'}
+    if($conflicting -gt 0){return 'MISMATCH'}
+    return 'NO_READ'
+}
+
 function Test-ExactOwnDraft($target,[string]$marker){
-    if(-not (Test-EditorContainsMarker $target $marker)){return $false}
-    # Do not submit a mixed human draft: both frame delimiters and the
-    # matching unique receipt must be visible in the same writable editor.
+    $script:exactDraftState='READ_UNAVAILABLE'
     try{
-        $body=Read-EditorText $target
-        if(-not $body.Contains($marker) -or
-           -not $body.Contains('[GPT_WINDOWS_RESULT]') -or
-           -not $body.Contains('[/GPT_WINDOWS_RESULT]')){return $false}
-        # A nonce embedded in a user's mixed/edited draft isn't permission
-        # to hit Enter. Match the exact saved frame, permitting only line
-        # wrapping/whitespace normalization of the UIA representation.
-        $observed=($body -replace '\s+',' ').Trim()
-        $expected=($script:wire -replace '\s+',' ').Trim()
-        return ($observed -ceq $expected)
+        Assert-CurrentTarget $target
+        if(-not $script:wire.Contains($marker)){return $false}
+        $expected=ConvertTo-CourierFrameComparison $script:wire
+        if([string]::IsNullOrEmpty($expected)){return $false}
+        # Inspect both fresh patterns on the pinned, focused editor. A
+        # placeholder does not outweigh a full frame; conflicting text blocks.
+        $reads=@()
+        $v=$null
+        $t=$null
+        try{
+            if($target.editor.TryGetCurrentPattern(
+               [System.Windows.Automation.ValuePattern]::Pattern,[ref]$v) -and
+               -not $v.Current.IsReadOnly){
+                $reads+=([string]$v.Current.Value)
+            }
+        }catch{}
+        try{
+            if($target.editor.TryGetCurrentPattern(
+               [System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){
+                $reads+=([string]$t.DocumentRange.GetText(-1))
+            }
+        }catch{}
+        Assert-CurrentTarget $target
+        $script:exactDraftState=Get-CourierDraftState $expected $reads
+        return ($script:exactDraftState -ceq 'MATCH')
     }catch{return $false}
 }
 
@@ -408,6 +661,10 @@ function Invoke-ExistingDraftSubmit($target,$send){
         }
         Assert-RunnerAllowed
         Assert-CurrentTarget $target
+        if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            throw 'SUBMIT_ONLY_DRAFT_CHANGED_BEFORE_CLICK'
+        }
+        $script:submitStarted=$true
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -424,36 +681,33 @@ function Recover-ExistingChatDraft($target,[string]$marker){
         Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         return
     }
-    # Read-only receipt reconciliation happens BEFORE any keyboard event.
-    if(-not (Test-EditorContainsMarker $target $marker)){
-        if(Test-ConversationReceiptNotComposer $target $marker){
-            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ALREADY_IN_TRANSCRIPT'
-            Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-        }else{
-            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_OWN_DRAFT'
-            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
-        }
-        return
-    }
-    if(-not (Test-ExactOwnDraft $target $marker)){
-        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT'
-        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-        return
-    }
-    # Before another Enter, allow a previously initiated send to settle.
-    # A slow ChatGPT response must not trigger an immediate duplicate.
+    # SEND_PENDING has no prior automatic Send activation. Allow fresh UIA
+    # reads to settle, without delaying an already verified complete draft.
+    $exact=$false
+    $sawOwnMarker=$false
     for($settle=0;$settle -lt 10;$settle++){
-        Start-Sleep -Milliseconds 250
+        if(Test-ExactOwnDraft $target $marker){$exact=$true;break}
+        if(Test-EditorContainsMarker $target $marker){$sawOwnMarker=$true}
+        if($settle -lt 9){Start-Sleep -Milliseconds 250}
+    }
+    if(-not $exact){
         if(-not (Test-EditorContainsMarker $target $marker)){
             if(Test-ConversationReceiptNotComposer $target $marker){
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_ALREADY_IN_TRANSCRIPT'
                 Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-            }else{
+            }elseif($sawOwnMarker){
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_DISAPPEARED_UNCONFIRMED'
                 Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            }else{
+                Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_OWN_DRAFT'
+                Write-Output 'RESULT=FOREGROUND_NO_TARGET'
             }
-            return
+        }else{
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT'
+            Write-Output ('SENDER_STAGE=SUBMIT_ONLY_DRAFT_READ_'+$script:exactDraftState)
+            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
         }
+        return
     }
     # At most ONE actual Send-button activation for this saved result.
     # Any unconfirmed outcome stays uncertain; never auto-press Send again.
@@ -479,40 +733,72 @@ function Recover-ExistingChatDraft($target,[string]$marker){
         }
         Write-Output ('SENDER_STAGE=SUBMIT_ONLY_ATTEMPT_'+$attempt)
         Invoke-ExistingDraftSubmit $target $send
+        $draftCleared=$false
+        $verificationFailed=$false
         for($tick=0;$tick -lt 45;$tick++){
             Start-Sleep -Milliseconds 200
             try{
                 $draftPresent=Test-EditorContainsMarker $target $marker
-                if(-not $draftPresent -and (Test-ConversationReceiptNotComposer $target $marker)){
-                    Write-Output 'SENDER_STAGE=CONFIRMED_IN_CONVERSATION'
-                    Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
-                    return
-                }
                 if(-not $draftPresent){
-                    # Draft cleared but UIA transcript not yet caught up:
-                    # this is uncertain, and another Enter may create a
-                    # duplicate or send an unrelated draft.
-                    Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_CLEARED_UNCONFIRMED'
-                    Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-                    return
+                    $draftCleared=$true
+                    if(Test-ConversationReceiptNotComposer $target $marker){
+                        Write-Output 'SENDER_STAGE=CONFIRMED_IN_CONVERSATION'
+                        Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
+                        return
+                    }
+                    # Clearance can precede transcript hydration. Continue
+                    # read-only verification, never another click.
                 }
-            }catch{
-                Write-Output 'SENDER_STAGE=SUBMIT_ONLY_VERIFICATION_UNAVAILABLE'
-                Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-                return
-            }
+            }catch{$verificationFailed=$true}
         }
-        # The send-control activation has an ambiguous outcome. Do not
-        # retry, even when UIA still shows the draft and no receipt.
+        if($draftCleared){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_CLEARED_UNCONFIRMED'
+        }elseif($verificationFailed){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_VERIFICATION_UNAVAILABLE'
+        }else{
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RETRY_EXHAUSTED'
+        }
     }
-    Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RETRY_EXHAUSTED'
     Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+}
+
+function Assert-CurrentTargetForCapture($target){
+    if([CourierForegroundInput]::GetForegroundWindow() -ne $target.handle){
+        throw 'FOREGROUND_CHANGED'
+    }
+    if($target.native){
+        if(-not [CourierNativeEditor]::Writable($target.handle,$target.nativeHwnd) -or
+           [CourierNativeEditor]::FocusedChild($target.handle) -ne $target.nativeHwnd){
+            throw 'FOCUSED_FIELD_CHANGED'
+        }
+    }else{
+        $fresh=[System.Windows.Automation.AutomationElement]::FocusedElement
+        if(-not (Test-EligibleEditor $target.window $fresh) -or
+           -not $fresh.Current.HasKeyboardFocus -or
+           ($fresh.GetRuntimeId() -join ',') -cne $target.runtimeId){
+            throw 'FOCUSED_FIELD_CHANGED'
+        }
+    }
 }
 
 $script:autoFocused=$false
 $inputStarted=$false
 $submitStarted=$false
 $script:wire=''
+if($CaptureOutputTarget){
+    # This path performs no typing, focusing, clicking, or journal mutation.
+    # It captures only the field the operator has actually focused.
+    try{
+        $target=Get-ForegroundEditable -FocusedOnly
+        if($null -eq $target){throw $script:targetProbe}
+        Assert-CurrentTargetForCapture $target
+        Get-OutputIdentity $target | ConvertTo-Json -Compress
+        exit 0
+    }catch{
+        Write-Output ('CAPTURE_FAILED='+$_.Exception.Message)
+        exit 1
+    }
+}
 try{
     if($NativeActionId -notmatch '^[A-Za-z0-9._:-]{1,128}$' -or
        $NativeReceiptMarker -cnotmatch '^NATIVE-RECEIPT-[0-9a-f]{32}$'){
@@ -540,17 +826,81 @@ try{
         throw 'FOREIGN_RESULT_ID_RECEIPT_MISMATCH'
     }
     Assert-RunnerAllowed
-    # An unavailable or non-UIA window is simply not an eligible text field.
-    # The result stays queued; it must not become a permanent failed delivery.
-    try{$target=Get-ForegroundEditable}
-    catch{$target=$null}
+    try{
+        Initialize-OutputPolicy
+        if($script:outputPolicy.mode -in @('selecting','blocked')){
+            $script:targetProbe='OUTPUT_SELECTION_WAITING'
+            $target=$null
+        }else{
+            if($script:outputPolicy.mode -eq 'selected'){
+                $target=Get-SelectedOutputEditable
+            }else{
+                $target=Get-ForegroundEditable
+            }
+            if($null -ne $target -and -not (Test-SelectedOutput $target)){
+                $script:targetProbe='SELECTED_FIELD_NOT_FOCUSED'
+                $target=$null
+            }
+        }
+    }catch{
+        $reason=$_.Exception.Message
+        $script:targetProbe=if($reason -cmatch '^[A-Z_]{3,60}$'){$reason}
+                            else{'OUTPUT_TARGET_PROBE_FAILED'}
+        $target=$null
+    }
     if($null -eq $target){
-        Write-Output 'SENDER_STAGE=AWAITING_FOREGROUND_TEXT_FIELD'
+        Write-Output ('SENDER_STAGE='+$script:targetProbe)
         Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         exit 0
     }
     if($script:autoFocused){Write-Output 'SENDER_STAGE=FOREGROUND_EDITOR_AUTOFOCUSED'}
     Write-Output 'SENDER_STAGE=FOREGROUND_TEXT_FIELD_FOUND'
+    if($target.native){
+        # Generic Win32 editors are text destinations only, never an
+        # unverified Send/Enter target. Verify readback on the same HWND.
+        if($SubmitExistingOnly){
+            Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NOT_CHAT_COMPOSER'
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
+            exit 0
+        }
+        Assert-RunnerAllowed
+        Assert-CurrentTarget $target
+        $plain=$script:wire -replace '[\r\n]+',' '
+        $before=[CourierNativeEditor]::ReadText($target.nativeHwnd)
+        if($null -eq $before -or ($before.Length+$plain.Length) -gt 20000){
+            Write-Output 'SENDER_STAGE=NATIVE_EDITOR_READBACK_UNAVAILABLE'
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
+            exit 0
+        }
+        if($before.Contains($NativeReceiptMarker)){
+            if($before.Contains($plain)){
+                Write-Output 'RESULT=TEXT_INSERTED_VERIFIED'
+                exit 0
+            }
+            Write-Output 'RESULT=FOREGROUND_INSERTION_UNCERTAIN_NO_RETRY'
+            exit 5
+        }
+        $inputStarted=$true
+        for($offset=0;$offset -lt $plain.Length;$offset+=2048){
+            Assert-RunnerAllowed
+            Assert-CurrentTarget $target
+            $chunk=$plain.Substring($offset,[Math]::Min(2048,$plain.Length-$offset))
+            if([CourierForegroundInput]::TypeUnicode($chunk) -ne [uint32]($chunk.Length*2)){
+                throw 'FOREGROUND_PARTIAL_KEYBOARD_INPUT'
+            }
+        }
+        for($i=0;$i -lt 20;$i++){
+            Start-Sleep -Milliseconds 150
+            Assert-CurrentTarget $target
+            $after=[CourierNativeEditor]::ReadText($target.nativeHwnd)
+            if($null -ne $after -and $after.Contains($plain)){
+                Write-Output 'SENDER_STAGE=NATIVE_EDITOR_TEXT_VERIFIED'
+                Write-Output 'RESULT=TEXT_INSERTED_VERIFIED'
+                exit 0
+            }
+        }
+        throw 'FOREGROUND_INSERTION_NOT_VERIFIED'
+    }
     if($SubmitExistingOnly){
         Recover-ExistingChatDraft $target $NativeReceiptMarker
         exit 0
@@ -597,11 +947,11 @@ try{
     if([CourierForegroundInput]::InputSize() -ne $requiredSize){
         throw 'FOREGROUND_INPUT_STRUCT_SIZE_INVALID'
     }
-    # Chat textbox newlines may act as Enter and send partial JSON.
-    # Collapse frame whitespace only in Edit controls; Document preserves it.
+    # JSON string line breaks are escaped. Flatten transport CR/LF in
+    # chat composers, including rich Documents; never change the saved wire.
     $inputText=$script:wire
-    if([string]$target.editor.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'){
-        $inputText=$inputText.Replace("`r",' ').Replace("`n",' ')
+    if($isChatComposer -or [string]$target.editor.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'){
+        $inputText=$inputText -replace '[\r\n]+',' '
     }
     Assert-CurrentTarget $target
     $inputStarted=$true
@@ -621,6 +971,15 @@ try{
     for($i=0;$i -lt 40;$i++){
         Start-Sleep -Milliseconds 150
         try{
+            if($isChatComposer){
+                if(Test-ExactOwnDraft $target $NativeReceiptMarker){
+                    $matched=$true
+                    Write-Output 'SENDER_STAGE=EDITOR_TEXT_MARKER_VERIFIED'
+                    Write-Output 'SENDER_STAGE=EDITOR_EXACT_FRAME_VERIFIED'
+                    break
+                }
+                continue
+            }
             if(Test-EditorContainsMarker $target $NativeReceiptMarker){
                 $matched=$true
                 Write-Output 'SENDER_STAGE=EDITOR_TEXT_MARKER_VERIFIED'
@@ -640,7 +999,16 @@ try{
             }
         }catch{}
     }
-    if(-not $matched){throw 'FOREGROUND_INSERTION_NOT_VERIFIED'}
+    if(-not $matched){
+        if($isChatComposer -and ((Test-EditorContainsMarker $target $NativeReceiptMarker) -or
+                                  ($null -ne (Find-SendButton $target)))){
+            Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
+            Write-Output ('SENDER_STAGE=CHAT_DRAFT_READ_'+$script:exactDraftState)
+            Write-Output 'RESULT=CHAT_SEND_PENDING'
+            exit 0
+        }
+        throw 'FOREGROUND_INSERTION_NOT_VERIFIED'
+    }
     Write-Output 'SENDER_STAGE=TEXT_INSERTION_VERIFIED'
     $send=if($allowSubmit){Find-SendButton $target}else{$null}
     if($null -eq $send){
@@ -693,7 +1061,11 @@ try{
         if(-not [CourierForegroundInput]::SetCursorPos($cx,$cy)){
             throw 'FOREGROUND_SEND_CURSOR_FAILURE'
         }
+        Assert-RunnerAllowed
         Assert-CurrentTarget $target
+        if($isChatComposer -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            throw 'CHAT_DRAFT_CHANGED_BEFORE_CLICK'
+        }
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -727,6 +1099,10 @@ try{
     $reason=$_.Exception.Message
     if($reason -notmatch '^[A-Z0-9_]{3,90}$'){$reason='FOREGROUND_UNCLASSIFIED_ERROR'}
     Write-Output ('HEARTBEAT_ERROR='+$reason)
+    if($submitStarted){
+        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+        exit 5
+    }
     if(-not $inputStarted){
         # These failures occur before ANY mouse-down, so a later attempt
         # may still click this same verified draft without risking a retry
@@ -742,6 +1118,7 @@ try{
             exit 0
         }
         if($reason -in @('FOREGROUND_TARGET_CHANGED_DURING_INPUT',
+                        'OUTPUT_SELECTION_CHANGED',
                         'FOCUSED_EDITOR_CHANGED_DURING_INPUT',
                         'OPERATOR_AUTO_SEND_NOT_ARMED',
                         'OPERATOR_STOP_ACTIVE')){
@@ -750,10 +1127,6 @@ try{
         }
         Write-Output 'RESULT=HEARTBEAT_FAILED_NO_CONFIRMED_DELIVERY'
         exit 1
-    }
-    if($submitStarted){
-        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
-        exit 5
     }
     # Input may be partially visible; never automatically replay this frame.
     Write-Output 'RESULT=FOREGROUND_INSERTION_UNCERTAIN_NO_RETRY'

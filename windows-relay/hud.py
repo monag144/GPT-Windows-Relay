@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse,ctypes,json,os,re,subprocess,tkinter as tk,urllib.request,threading,queue,sys
+import argparse,ctypes,json,os,re,subprocess,tkinter as tk,urllib.request,threading,queue,sys,time
 from tkinter import messagebox
 from datetime import datetime,timezone
 from pathlib import Path
@@ -10,7 +10,7 @@ A=Path(os.environ.get("APPDATA",Path.home()))/"GPTWindowsRelay"
 L=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"GPTWindowsRelay"
 POS=A/"hud-settings.json"
 HUD_LAYOUT_VERSION=3
-W,COMPACT_H,EXPANDED_H=560,184,386
+W,COMPACT_H,EXPANDED_H=560,210,412
 BG="#202124"; PANEL="#202124"; FG="#f1f3f4"; MUTED="#bdc1c6"; GOOD="#8ab4f8"; WARN="#fdd663"; BAD="#f28b82"; BORDER="#5f6368"
 
 def read_json(p,d):
@@ -153,18 +153,9 @@ def native_snapshot():
     elif not live: title='OFFLINE'
     elif not armed: title='STOPPED'
     elif phase=='AWAITING_TEXT_FIELD': title='READY'
-    elif (phase=='DELIVERY_UNCERTAIN' and
-          report.get('last_result')=='SEND_PENDING'): title='READY'
-    elif phase=='WAITING_FOR_CHATGPT_APP': title='READY'
+    elif phase=='ERROR': title='STALLED'
     elif phase in ('EXECUTING','DELIVERING'): title='RUNNING'
-    elif phase=='FORWARDING_NO_CHATGPT':
-        title='READY'
-    elif (phase=='DELIVERY_BLOCKED' and delivery_blocked
-          and report.get('last_result')=='PRE_SUBMIT_FAILED'):
-        # Old ChatGPT sender receipt is held; ingress and file/API routes
-        # remain READY. Keep the held receipt visible in the secondary line.
-        title='READY'
-    elif phase in ('ERROR','DELIVERY_BLOCKED','DELIVERY_UNCERTAIN') or delivery_blocked: title='STALLED'
+    # Delivery holds are receipt-specific; they do not stop native ingress.
     else: title='READY'
     state=read_json(native.STATE,{})
     detail,active=action_detail(state)
@@ -180,21 +171,52 @@ def native_snapshot():
     cmd=command_preview(detail.get('command') if detail else '')
     exact=(('ID: '+aid+'\nRESULT: '+result+'\nSHELL: '+str(detail.get('shell') or '-')+'\n\n'+str(detail.get('command') or '(command not retained)'))
            if detail else 'ID: '+aid+'\nRESULT: '+result)
+    # The global sender latch may be left over from an earlier operation.
+    # Show the durable state of the selected receipt, never infer submission.
+    if delivery_phase:
+        exact+='\nDELIVERY PHASE: '+delivery_phase
     if delivery_blocked:
-        exact+='\nDELIVERY BLOCKED: '+delivery_error
+        exact+='\nLAST SENDER DIAGNOSTIC: '+delivery_error
+    if outstanding_count:
+        exact+='\nUNRESOLVED DELIVERIES: '+str(outstanding_count)
     phase_line=(phase+' • '+('running' if live else 'not running')+' • result '+result)
-    # The durable delivery phase, not a potentially stale runner error,
-    # decides whether a saved ChatGPT draft is awaiting send-only recovery.
-    if result=='SEND_PENDING' and delivery_phase=='SEND_PENDING':
-        phase_line='CHAT SEND PENDING • saved draft awaiting verified send-only retry'
-    elif delivery_blocked:
-        phase_line='CHATGPT OUTBOX HELD • '+delivery_error[:70]
-    elif phase=='AWAITING_TEXT_FIELD':
-        phase_line='OUTPUT QUEUED • waiting for focused text field'
+    if title in ('OFF','OFFLINE','STOPPED','STALLED','RUNNING'):
+        # A real engine failure, active operation or operator stop takes priority.
+        pass
+    elif delivery_phase=='SEND_PENDING':
+        phase_line='Send pending • verified draft'
+    elif delivery_phase=='SUBMIT_UNCERTAIN':
+        phase_line='Delivery unconfirmed • not resent'
+    elif delivery_phase=='PRE_SUBMIT_FAILED':
+        phase_line='Delivery paused • operator action required'
+    elif phase=='AWAITING_TEXT_FIELD' and delivery_phase=='READY':
+        stage=str(report.get('last_delivery_stage') or '')
+        waiting_reasons={
+            'SELECTED_WINDOW_NOT_FOREGROUND':'bring selected app forward',
+            'SELECTED_WINDOW_EXPIRED':'select output again',
+            'SELECTED_FIELD_EXPIRED':'select field again',
+            'SELECTED_FIELD_FOCUS_FAILED':'selected field focus failed',
+            'NO_WRITABLE_EDITOR':'no writable editor found',
+            'MULTIPLE_WRITABLE_EDITORS':'select one of multiple fields',
+            'EDITOR_FOCUS_NOT_VERIFIED':'editor focus not verified',
+            'PROTECTED_OR_UNKNOWN_APP':'protected / unsupported app',
+            'OUTPUT_SELECTION_WAITING':'complete output selection',
+            'OUTPUT_TARGET_PROBE_FAILED':'target probe failed',
+            'CHAT_EDITOR_HAS_UNRELATED_DRAFT':'composer has existing draft',
+        }
+        phase_line='Output queued • '+waiting_reasons.get(stage,'waiting for text field')
+        if stage:exact+='\nOUTPUT PROBE: '+stage
     elif phase=='WAITING_FOR_CHATGPT_APP':
-        phase_line='UI SOURCE NOT OPEN • foreground sender READY'
+        phase_line='Reader waiting for ChatGPT'
     elif outstanding_count:
-        phase_line='CHATGPT OUTBOX HISTORY • '+str(outstanding_count)+' unresolved'
+        phase_line=str(outstanding_count)+' pending or unresolved deliveries'
+    elif delivery_phase in ('SUBMITTED','TEXT_INSERTED','ABORTED'):
+        phase_line={'SUBMITTED':'Delivery confirmed','TEXT_INSERTED':'Text inserted',
+                    'ABORTED':'Delivery closed'}[delivery_phase]
+    elif delivery_blocked:
+        phase_line='Previous sender diagnostic • see details'
+    else:
+        phase_line='Ready • '+('Auto Read on' if report.get('auto_read',True) else 'Auto Read off')
     return {
         'online':live,'title':title,
         'title_phase':title,
@@ -206,10 +228,50 @@ def native_snapshot():
         'action':'CURRENT '+aid if phase=='EXECUTING' else 'LAST '+aid,
         'preview':cmd,'exact':exact,'conversation_lock_enabled':None,'native_mode':True,
         'auto_send':bool(report.get('auto_send')),
+        'auto_read':bool(report.get('auto_read',True)),
         'native_armed':armed, 'native_off':off, 'native_phase':phase,
         'native_delivery_phase':delivery_phase,
         'outbound_unresolved_count':outstanding_count,
     }
+
+def remember_external_foreground(last: dict) -> None:
+    """Keep the selected destination before clicking the HUD steals focus."""
+    if os.name != "nt":
+        return
+    user32=ctypes.windll.user32
+    user32.GetForegroundWindow.restype=ctypes.c_void_p
+    hwnd=int(user32.GetForegroundWindow() or 0)
+    if not hwnd or not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+        return
+    pid=ctypes.c_ulong()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd),ctypes.byref(pid))
+    if pid.value and pid.value != os.getpid():
+        last.update(hwnd=hwnd,seen=time.monotonic())
+
+
+def force_read_from_last_foreground(snap: dict, last: dict) -> str:
+    """Manual read of the operator-selected foreground window; no auto-scanning."""
+    if (not snap.get('native_mode') or not snap.get('online')
+            or not snap.get('native_armed') or snap.get('native_off')):
+        raise RuntimeError('FORCE READ requires the running, ARMED native Courier')
+    hwnd=last.get('hwnd')
+    if os.name!='nt' or not isinstance(hwnd,int) or hwnd<=0 or time.monotonic()-last.get('seen',0)>30:
+        raise RuntimeError('Select the window containing a GPT_WINDOWS_ACTION packet first')
+    user32=ctypes.windll.user32
+    user32.GetForegroundWindow.restype=ctypes.c_void_p
+    if not user32.IsWindow(ctypes.c_void_p(hwnd)) or not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+        raise RuntimeError('Selected foreground window is no longer available')
+    if not user32.SetForegroundWindow(ctypes.c_void_p(hwnd)):
+        raise RuntimeError('Unable to restore the selected window for FORCE READ')
+    for _ in range(5):
+        if int(user32.GetForegroundWindow() or 0)==hwnd:
+            break
+        time.sleep(.05)
+    else:
+        raise RuntimeError('Window focus changed; FORCE READ not queued')
+    import desktop_native_relay as native
+    return native.request_force_read(hwnd)
+
 
 def native_control(action):
     if action not in {'start','stop','restart','off','kill'}: raise ValueError('unsupported native control')
@@ -228,6 +290,17 @@ def native_auto_send(enabled):
     python=Path(sys.executable)
     if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
     action='auto-send-on' if enabled else 'auto-send-off'
+    flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
+    subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
+                     cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+
+def native_auto_read(enabled):
+    """Change the existing automatic capture policy without changing Auto Send."""
+    import desktop_native_relay as native
+    python=Path(sys.executable)
+    if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
+    action='auto-read-on' if enabled else 'auto-read-off'
     flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
     subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
                      cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
@@ -577,8 +650,16 @@ def run_ui():
     force_abort_btn.grid(row=1,column=1,sticky="w",padx=(7,0))
     relay=tk.Label(panel,text="Relay …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
     relay.pack(fill="x",pady=(1,0))
-    browser=tk.Label(panel,text="Browser …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
-    browser.pack(fill="x")
+    output_row=tk.Frame(panel,bg=PANEL)
+    output_row.pack(fill="x")
+    browser=tk.Label(output_row,text="Output: auto",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
+    browser.pack(side="left",fill="x",expand=True)
+    auto_output_btn=tk.Button(output_row,text="AUTO",font=("Segoe UI",8,"bold"),bg="#3c4043",fg=FG,
+                              bd=0,padx=6,pady=0,cursor="hand2")
+    auto_output_btn.pack(side="right",padx=(4,0))
+    select_output_btn=tk.Button(output_row,text="SELECT OUTPUT",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
+                                bd=0,padx=6,pady=0,cursor="hand2")
+    select_output_btn.pack(side="right")
     phase=tk.Label(panel,text="Phase …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
     phase.pack(fill="x")
     action=tk.Label(panel,text="Action …",font=("Segoe UI",8),bg=PANEL,fg=MUTED,anchor="w")
@@ -592,10 +673,21 @@ def run_ui():
                      activebackground="#137333",activeforeground=FG,bd=0,highlightthickness=0,
                      padx=17,pady=2,cursor="hand2")
     go_btn.pack(side="right",padx=(5,0))
-    auto_send_btn=tk.Button(footer,text="Auto Send: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
+    # Stack independent AUTO READ above AUTO SEND so no second HUD is needed.
+    auto_policy=tk.Frame(footer,bg=PANEL)
+    auto_policy.pack(side="right")
+    auto_read_btn=tk.Button(auto_policy,text="Auto Read: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
                             activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
                             padx=6,pady=1,cursor="hand2")
-    auto_send_btn.pack(side="right")
+    auto_read_btn.pack(side="top",fill="x",pady=(0,2))
+    auto_send_btn=tk.Button(auto_policy,text="Auto Send: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
+                            activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
+                            padx=6,pady=1,cursor="hand2")
+    auto_send_btn.pack(side="top",fill="x")
+    force_read_btn=tk.Button(footer,text="FORCE READ",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
+                             activebackground="#1967d2",activeforeground=FG,bd=0,
+                             highlightthickness=0,padx=7,pady=1,cursor="hand2")
+    force_read_btn.pack(side="right",padx=(0,5))
     # The HUD checkbox controls a single linked sign-in entry point:
     # Command Courier starts/reuses the native engine and existing HUD.
     startup_var=tk.BooleanVar(value=False)
@@ -839,6 +931,98 @@ def run_ui():
     go_btn.configure(command=on_go)
 
     native_view={"snap":None}
+    output_path=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"GPTWindowsRelayDesktop"/"output-target.json"
+    output_capture={"busy":False,"deadline":0.0,"notice":""}
+    output_results=queue.Queue()
+
+    def write_output_policy(policy):
+        output_path.parent.mkdir(parents=True,exist_ok=True)
+        temp=output_path.with_name("output-target."+str(os.getpid())+".tmp")
+        temp.write_text(json.dumps(policy,separators=(",",":")),encoding="utf-8")
+        os.replace(temp,output_path)
+
+    def select_output():
+        if output_capture["busy"]:return
+        try:
+            # Pause new foreground writes before the operator moves focus.
+            write_output_policy({"version":1,"mode":"selecting"})
+        except OSError as exc:
+            messagebox.showerror("Select output",str(exc),parent=root)
+            return
+        output_capture.update(busy=True,deadline=time.monotonic()+4.0,notice="")
+        def launch_capture():
+            def worker():
+                try:
+                    ps=Path(os.environ.get("SystemRoot",r"C:\Windows"))/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+                    sender=Path(__file__).resolve().parent/"tools"/"Send-Foreground-TextResult.ps1"
+                    p=subprocess.run([str(ps),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+                                      "-STA","-File",str(sender),"-CaptureOutputTarget"],
+                                     capture_output=True,text=True,encoding="utf-8",errors="replace",
+                                     timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                    if p.returncode:
+                        raise RuntimeError((p.stdout or p.stderr or "FIELD_NOT_VERIFIED").strip()[-100:])
+                    target=json.loads(p.stdout.strip())
+                    if (target.get("mode")!="selected" or not target.get("hwnd") or
+                        not target.get("pid") or not target.get("started") or not target.get("field") or
+                        int(target["pid"])==os.getpid()):
+                        raise RuntimeError("Select an external writable field")
+                    output_results.put(("selected",target))
+                except Exception as exc:
+                    output_results.put(("blocked",str(exc)[:120]))
+            threading.Thread(target=worker,name="courier-output-selection",daemon=True).start()
+        root.after(4000,launch_capture)
+
+    def auto_output():
+        if output_capture["busy"]:return
+        try:
+            write_output_policy({"version":1,"mode":"auto"})
+            output_capture["notice"]=""
+        except OSError as exc:
+            messagebox.showerror("Automatic output",str(exc),parent=root)
+
+    def output_status():
+        try:
+            kind,value=output_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            output_capture["busy"]=False
+            try:
+                if kind=="selected":
+                    write_output_policy(value)
+                    output_capture["notice"]=""
+                else:
+                    write_output_policy({"version":1,"mode":"blocked"})
+                    output_capture["notice"]=value
+            except OSError as exc:
+                output_capture["notice"]="Selection save failed: "+str(exc)[:70]
+        policy=read_json(output_path,{"mode":"auto"}) or {"mode":"blocked"}
+        select_output_btn.configure(state="disabled" if output_capture["busy"] else "normal")
+        auto_output_btn.configure(state="disabled" if output_capture["busy"] else "normal")
+        if output_capture["busy"]:
+            seconds=max(0,int(output_capture["deadline"]-time.monotonic()+0.99))
+            return f"Click output field ({seconds}s)" if seconds else "Verifying selected field…"
+        if policy.get("mode")=="selected":
+            return "Output: "+str(policy.get("app","selected"))[:20]+" • selected"
+        if policy.get("mode")!="auto":
+            return "Output: select again / AUTO"
+        return "Output: foreground auto-detect"
+
+    select_output_btn.configure(command=select_output)
+    auto_output_btn.configure(command=auto_output)
+    last_read_target={"hwnd":0,"seen":0.0}
+    manual_read={"id":None,"since":0.0,"result":None,"reason":None}
+    def force_read_selected():
+        if manual_read["id"] and manual_read["result"] is None:
+            return
+        try:
+            manual_read["id"]=force_read_from_last_foreground(native_view.get("snap") or {},last_read_target)
+            manual_read["since"]=time.monotonic()
+            manual_read["result"]=None
+            manual_read["reason"]=None
+        except (RuntimeError,ValueError,OSError) as exc:
+            messagebox.showwarning("FORCE READ",str(exc)[:250],parent=root)
+    force_read_btn.configure(command=force_read_selected)
     debug_results=queue.Queue()
     debug_state={"busy":False}
     def run_debug_action(action):
@@ -946,6 +1130,10 @@ def run_ui():
         if not native_mode():return
         native_auto_send(not bool(auto_send_btn.cget('text')=='Auto Send: ON'))
     auto_send_btn.configure(command=toggle_auto_send)
+    def toggle_auto_read():
+        if not native_mode():return
+        native_auto_read(not bool(auto_read_btn.cget('text')=='Auto Read: ON'))
+    auto_read_btn.configure(command=toggle_auto_read)
 
     colors={"OFFLINE":BAD,"DISCONNECTED":BAD,"KILL FAILED":BAD,"KILLING RELAY":BAD,"KILLING HUD":BAD,"OFF":MUTED,"STOPPED":WARN,"STALLED":BAD,"RECOVERING":WARN,"APPROVAL REQUIRED":BAD,"RECOVERY ADVICE":WARN,"RECOVERY INVALID":BAD,"WAITING":WARN,"WAITING FOR GPT TURN END":WARN,"DELIVERING":WARN,"RESULT READY":WARN,"STARTING":WARN,"DISCOVERED":WARN,"REPLAY SUPPRESSED":WARN,"RUNNING":GOOD,"READY":GOOD,"PAUSED":WARN}
     def refresh():
@@ -1026,9 +1214,24 @@ def run_ui():
             # a modal interruption to the courier's active forwarder.
         if native_mode() and not courier_state["queried"]:
             request_courier_status()
+        remember_external_foreground(last_read_target)
+        if manual_read["id"] and manual_read["result"] is None:
+            import desktop_native_relay as native
+            receipt=read_json(native.FORCE_READ_RECEIPTS/(manual_read["id"]+".json"),None)
+            if isinstance(receipt,dict) and receipt.get("id")==manual_read["id"]:
+                manual_read["result"]=str(receipt.get("result") or "UNKNOWN")
+                manual_read["reason"]=receipt.get("reason_code")
+                manual_read["since"]=time.monotonic()
         snap=snapshot()
         if snap.get('native_mode'):
             native_view["snap"]=snap
+            if manual_read["result"] and time.monotonic()-manual_read["since"]<12:
+                read_notice="Force Read: "+manual_read["result"].replace("_"," ").lower()
+                if manual_read["reason"]:
+                    read_notice+=" ("+str(manual_read["reason"])+")"
+                snap['exact']+='\n'+read_notice
+                if snap['title']=='READY':
+                    snap['phase']=read_notice[:80]
             owner_lock_btn.configure(text='OWNER LOCK: N/A',state='disabled',bg='#3c4043')
             gear_btn.configure(state='normal')
             armed=bool(snap.get('native_armed'))
@@ -1039,9 +1242,7 @@ def run_ui():
             destination_ready=(snap.get("native_phase") in
                                ("BASELINED","IDLE","EXECUTING","DELIVERING",
                                 "FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",
-                                "WAITING_FOR_CHATGPT_APP") or
-                               (snap.get("native_phase")=="DELIVERY_BLOCKED" and
-                                snap.get("native_delivery_phase")=="PRE_SUBMIT_FAILED"))
+                                "WAITING_FOR_CHATGPT_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"))
             go_btn.configure(text="GO…" if go_state["busy"] else
                              ("GO ✓" if go_state["ready"] and snap["online"] and
                               armed and destination_ready else
@@ -1051,6 +1252,14 @@ def run_ui():
                              bg="#188038" if armed and not snap.get("native_off") else "#3c4043",
                              activebackground="#137333")
             enabled=bool(snap.get('auto_send'))
+            reading_auto=bool(snap.get('auto_read'))
+            auto_read_btn.configure(text='Auto Read: ON' if reading_auto else 'Auto Read: OFF',
+                                    bg='#137333' if reading_auto else '#7f1d1d',
+                                    activebackground='#188038' if reading_auto else '#991b1b',
+                                    state='normal' if snap['online'] and armed and not snap.get('native_off') else 'disabled')
+            reading=bool(manual_read["id"] and manual_read["result"] is None)
+            force_read_btn.configure(text="READING…" if reading else "FORCE READ",
+                                     state='normal' if snap["online"] and armed and not snap.get("native_off") and not reading else 'disabled')
             debug_test_btn.configure(
                 state="normal" if not debug_state["busy"] and armed and snap["online"]
                                   and not snap.get("native_off") and enabled else "disabled")
@@ -1071,12 +1280,16 @@ def run_ui():
             force_abort_btn.configure(state='normal' if delivery_phase in ('READY','PRE_SUBMIT_FAILED') else 'disabled')
             clear_queue_check.configure(state='normal')
             title.configure(text=snap['title'],fg=colors.get(snap.get('title_phase',snap['title']),GOOD))
-            relay.configure(text=snap['backend']); browser.configure(text=snap['browser'])
+            relay.configure(text=snap['backend']); browser.configure(text=output_status())
+            if output_capture["notice"]:
+                snap["exact"]+="\nOUTPUT SELECTION: "+output_capture["notice"]
             phase.configure(text=snap['phase']); action.configure(text=snap['action'][:86])
             preview.configure(text=snap['preview']); set_details(snap['exact'])
-            root.after(1000,refresh)
+            root.after(500,refresh)
             return
         gear_btn.configure(state='disabled')
+        select_output_btn.configure(state='disabled')
+        auto_output_btn.configure(state='disabled')
         debug_test_btn.configure(state='disabled')
         debug_copy_btn.configure(state='disabled')
         debug_routes_btn.configure(state='disabled')
@@ -1085,6 +1298,8 @@ def run_ui():
         go_btn.configure(text="GO",state="disabled",bg="#3c4043")
         startup_check.configure(state='disabled')
         settings_startup_check.configure(state='disabled')
+        auto_read_btn.configure(text='Auto Read: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
+        force_read_btn.configure(state='disabled')
         auto_send_btn.configure(text='Auto Send: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         force_clear_btn.configure(text="FORCE CLEAR",state='disabled')
         force_command_btn.configure(state='disabled'); force_abort_btn.configure(state='disabled'); clear_queue_check.configure(state='disabled')

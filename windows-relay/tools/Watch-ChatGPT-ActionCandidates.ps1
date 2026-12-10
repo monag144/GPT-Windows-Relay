@@ -7,7 +7,8 @@ param(
     [ValidateRange(1,120)][int]$WatchSeconds=30,
     [ValidateRange(1,5)][int]$IntervalSeconds=2,
     [ValidateRange(100,10000)][int]$MaxElements=5000,
-    [switch]$EmitPackets
+    [switch]$EmitPackets,
+    [switch]$SinglePass
 )
 $ErrorActionPreference='Stop'
 $open='[GPT_WINDOWS_ACTION]'
@@ -96,11 +97,12 @@ function Read-DocumentCandidates($window){
             $node=$nodes.Item($i)
             $type=[string]$node.Current.ControlType.ProgrammaticName
             if($type -ne 'ControlType.Document'){continue}
-            $counts.documents++
             $tp=$null
             if(-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$tp)){continue}
             # Full range is required to see end-of-conversation packets; cap before parsing.
             $value=[string]$tp.DocumentRange.GetText(-1)
+            # Readiness requires a successful document read, not just a node.
+            $counts.documents++
             if($value.Length -gt $maxDocumentChars){
                 $value=$value.Substring($value.Length-$maxDocumentChars)
             }
@@ -154,6 +156,7 @@ while($clock.Elapsed.TotalSeconds -lt $WatchSeconds){
         }
     }catch{$counts.errors++}
     $first=$false
+    if($SinglePass){break}
     $remaining=$WatchSeconds-$clock.Elapsed.TotalSeconds
     if($remaining -gt 0){Start-Sleep -Milliseconds ([Math]::Min(1000*$IntervalSeconds,[int]($remaining*1000)))}
 }
