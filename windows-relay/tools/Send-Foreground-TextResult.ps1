@@ -100,7 +100,10 @@ function Test-EligibleEditor($window,$node){
 }
 
 function Focus-CandidateEditor($window,$editor,[IntPtr]$handle){
-    if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
+    Assert-RunnerAllowed
+    Assert-OutputPolicyUnchanged
+    if([CourierForegroundInput]::GetForegroundWindow() -ne $handle -or
+       -not (Test-EligibleEditor $window $editor)){return $false}
     $expected=($editor.GetRuntimeId() -join ',')
     try{
         $editor.SetFocus()
@@ -114,15 +117,29 @@ function Focus-CandidateEditor($window,$editor,[IntPtr]$handle){
     # center of the VERIFIED editor, not any screen coordinate guessed from
     # a specific application's geometry or the Enter/Send control.
     if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
-    $bounds=$editor.Current.BoundingRectangle
-    $x=[int][Math]::Round(($bounds.Left+$bounds.Right)/2)
-    $y=[int][Math]::Round(($bounds.Top+$bounds.Bottom)/2)
+    # A provider's clickable point must actually hit this editor (or its
+    # descendant). Never click through a HUD, dialog or overlapping control.
+    $point=New-Object System.Windows.Point
+    if(-not $editor.TryGetClickablePoint([ref]$point)){return $false}
+    $x=[int][Math]::Round($point.X)
+    $y=[int][Math]::Round($point.Y)
+    $hit=[System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    $hitEditor=$false
+    for($depth=0;$depth -lt 60 -and $null -ne $hit;$depth++){
+        if(($hit.GetRuntimeId() -join ',') -ceq $expected){$hitEditor=$true;break}
+        $hit=$walker.GetParent($hit)
+    }
+    if(-not $hitEditor){return $false}
     $root=$window.Current.BoundingRectangle
     if($x -lt $root.Left -or $x -ge $root.Right -or
        $y -lt $root.Top -or $y -ge $root.Bottom){return $false}
     $saved=New-Object CourierForegroundInput+POINT
     if(-not [CourierForegroundInput]::GetCursorPos([ref]$saved)){return $false}
     try{
+        Assert-RunnerAllowed
+        Assert-OutputPolicyUnchanged
+        if([CourierForegroundInput]::GetForegroundWindow() -ne $handle){return $false}
         if(-not [CourierForegroundInput]::SetCursorPos($x,$y)){return $false}
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 45
@@ -185,7 +202,7 @@ function Test-SelectedOutput($target){
         $actual.started -ceq [string]$wanted.started -and $actual.field -ceq [string]$wanted.field)
 }
 
-function Resolve-FocusedNativeOutput($window,[IntPtr]$hwnd,$proc){
+function Resolve-FocusedNativeOutput($window,[IntPtr]$hwnd,$proc,[switch]$AllowUnique,[IntPtr]$SelectedChild=[IntPtr]::Zero){
     # An opaque ChatGPT host HWND is not a proven chat composer. Native
     # fallback is only a text insertion route for ordinary native editors.
     if($null -eq $proc -or $proc.ProcessName -ieq 'ChatGPT'){return $null}
@@ -196,10 +213,94 @@ function Resolve-FocusedNativeOutput($window,[IntPtr]$hwnd,$proc){
         # Native resolution below deliberately uses only the loaded type.
     }
     $child=[CourierNativeEditor]::FocusedChild($hwnd)
+    if($SelectedChild -ne [IntPtr]::Zero){
+        if(-not [CourierNativeEditor]::Writable($hwnd,$SelectedChild)){return $null}
+        $child=$SelectedChild
+    }elseif(-not [CourierNativeEditor]::Writable($hwnd,$child)){
+        if(-not $AllowUnique){return $null}
+        $choices=@([CourierNativeEditor]::Children($hwnd,'EDIT'))
+        if($choices.Count -ne 1){return $null}
+        $child=[IntPtr]$choices[0]
+    }
     if(-not [CourierNativeEditor]::Writable($hwnd,$child)){return $null}
+    if([CourierNativeEditor]::FocusedChild($hwnd) -ne $child){
+        Assert-RunnerAllowed
+        Assert-OutputPolicyUnchanged
+        # SetFocus via UIA, if exposed, rather than a coordinate guess.
+        try{
+            $element=[System.Windows.Automation.AutomationElement]::FromHandle($child)
+            $element.SetFocus()
+            Start-Sleep -Milliseconds 100
+        }catch{}
+        if([CourierForegroundInput]::GetForegroundWindow() -ne $hwnd -or
+           [CourierNativeEditor]::FocusedChild($hwnd) -ne $child){
+            $script:targetProbe='NATIVE_EDITOR_FOCUS_NOT_VERIFIED'
+            return $null
+        }
+        $script:autoFocused=$true
+    }
     $script:targetProbe='NATIVE_FOCUSED_EDITOR'
     return @{window=$window;editor=$null;handle=$hwnd;native=$true;
              nativeHwnd=$child;runtimeId='native';hasValue=$false;hasText=$false}
+}
+
+function Get-SelectedOutputEditable {
+    $wanted=$script:outputPolicy
+    $hwnd=[CourierForegroundInput]::GetForegroundWindow()
+    # Never activate a background app or substitute a different field.
+    if($hwnd -eq [IntPtr]::Zero -or $hwnd.ToInt64() -ne [long]$wanted.hwnd){
+        $script:targetProbe='SELECTED_WINDOW_NOT_FOREGROUND'
+        return $null
+    }
+    $window=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if($null -eq $window){return $null}
+    $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction Stop
+    if($proc.Id -ne [int]$wanted.pid -or
+       $proc.StartTime.ToUniversalTime().Ticks.ToString() -cne [string]$wanted.started){
+        $script:targetProbe='SELECTED_WINDOW_EXPIRED'
+        return $null
+    }
+    if($proc.ProcessName -match '^(?i:cmd|powershell|pwsh|windowsterminal|openconsole|conhost|wt)$'){
+        $script:targetProbe='PROTECTED_OR_UNKNOWN_APP'
+        return $null
+    }
+    if([string]$wanted.field -match '^hwnd:([0-9]+)$'){
+        $child=[IntPtr]([long]$Matches[1])
+        return (Resolve-FocusedNativeOutput $window $hwnd $proc -SelectedChild $child)
+    }
+    if([string]$wanted.field -notmatch '^uia:'){
+        $script:targetProbe='SELECTED_FIELD_EXPIRED'
+        return $null
+    }
+    $expected=([string]$wanted.field).Substring(4)
+    $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
+    if((Test-EligibleEditor $window $focused) -and
+       ($focused.GetRuntimeId() -join ',') -ceq $expected){
+        return (Get-ForegroundEditable -FocusedOnly)
+    }
+    $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                           [System.Windows.Automation.Condition]::TrueCondition)
+    $found=@(foreach($node in $nodes){
+        try{
+            if(($node.GetRuntimeId() -join ',') -ceq $expected -and
+               (Test-EligibleEditor $window $node)){$node}
+        }catch{}
+    })
+    if($found.Count -ne 1){
+        $script:targetProbe='SELECTED_FIELD_EXPIRED'
+        return $null
+    }
+    if(-not (Focus-CandidateEditor $window $found[0] $hwnd)){
+        $script:targetProbe='SELECTED_FIELD_FOCUS_FAILED'
+        return $null
+    }
+    $script:autoFocused=$true
+    $target=Get-ForegroundEditable -FocusedOnly
+    if($null -eq $target -or -not (Test-SelectedOutput $target)){
+        $script:targetProbe='SELECTED_FIELD_FOCUS_FAILED'
+        return $null
+    }
+    return $target
 }
 
 function Get-ForegroundEditable([switch]$FocusedOnly) {
@@ -219,7 +320,8 @@ function Get-ForegroundEditable([switch]$FocusedOnly) {
     if(Test-EligibleEditor $window $focused){
         $editor=$focused
     }else{
-        $native=Resolve-FocusedNativeOutput $window $hwnd $proc
+        $native=$null
+        try{$native=Resolve-FocusedNativeOutput $window $hwnd $proc}catch{}
         if($null -ne $native){return $native}
         if($FocusedOnly){
             $script:targetProbe='FOCUSED_FIELD_NOT_WRITABLE'
@@ -242,8 +344,13 @@ function Get-ForegroundEditable([switch]$FocusedOnly) {
         }
         if($named.Count -eq 1){$editor=$named[0]}
         elseif($all.Count -eq 1){$editor=$all[0]}
-        else{
-            $script:targetProbe='EDITOR_MISSING_OR_AMBIGUOUS'
+        elseif($all.Count -eq 0){
+            try{$native=Resolve-FocusedNativeOutput $window $hwnd $proc -AllowUnique}catch{$native=$null}
+            if($null -ne $native){return $native}
+            $script:targetProbe='NO_WRITABLE_EDITOR'
+            return $null
+        }else{
+            $script:targetProbe='MULTIPLE_WRITABLE_EDITORS'
             return $null
         }
         if(-not (Focus-CandidateEditor $window $editor $hwnd)){
@@ -725,14 +832,20 @@ try{
             $script:targetProbe='OUTPUT_SELECTION_WAITING'
             $target=$null
         }else{
-            $target=Get-ForegroundEditable -FocusedOnly:($script:outputPolicy.mode -eq 'selected')
+            if($script:outputPolicy.mode -eq 'selected'){
+                $target=Get-SelectedOutputEditable
+            }else{
+                $target=Get-ForegroundEditable
+            }
             if($null -ne $target -and -not (Test-SelectedOutput $target)){
                 $script:targetProbe='SELECTED_FIELD_NOT_FOCUSED'
                 $target=$null
             }
         }
     }catch{
-        $script:targetProbe='OUTPUT_TARGET_PROBE_FAILED'
+        $reason=$_.Exception.Message
+        $script:targetProbe=if($reason -cmatch '^[A-Z_]{3,60}$'){$reason}
+                            else{'OUTPUT_TARGET_PROBE_FAILED'}
         $target=$null
     }
     if($null -eq $target){

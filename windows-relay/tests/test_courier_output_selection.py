@@ -17,7 +17,8 @@ class OutputSelectionTests(unittest.TestCase):
         self.assertNotIn("mouse_event",block)
 
     def test_selection_blocks_fallback(self):
-        self.assertIn("Get-ForegroundEditable -FocusedOnly:($script:outputPolicy.mode -eq 'selected')",S)
+        self.assertIn("$target=Get-SelectedOutputEditable",S)
+        self.assertIn("SELECTED_WINDOW_NOT_FOREGROUND",S)
         self.assertIn("SELECTED_FIELD_NOT_FOCUSED",S)
         self.assertIn("Assert-OutputPolicyUnchanged",S)
         for term in ("$actual.hwnd","$actual.pid","$actual.started","$actual.field"):

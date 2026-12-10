@@ -190,7 +190,22 @@ def native_snapshot():
     elif delivery_phase=='PRE_SUBMIT_FAILED':
         phase_line='Delivery paused • operator action required'
     elif phase=='AWAITING_TEXT_FIELD' and delivery_phase=='READY':
-        phase_line='Output queued • waiting for text field'
+        stage=str(report.get('last_delivery_stage') or '')
+        waiting_reasons={
+            'SELECTED_WINDOW_NOT_FOREGROUND':'bring selected app forward',
+            'SELECTED_WINDOW_EXPIRED':'select output again',
+            'SELECTED_FIELD_EXPIRED':'select field again',
+            'SELECTED_FIELD_FOCUS_FAILED':'selected field focus failed',
+            'NO_WRITABLE_EDITOR':'no writable editor found',
+            'MULTIPLE_WRITABLE_EDITORS':'select one of multiple fields',
+            'EDITOR_FOCUS_NOT_VERIFIED':'editor focus not verified',
+            'PROTECTED_OR_UNKNOWN_APP':'protected / unsupported app',
+            'OUTPUT_SELECTION_WAITING':'complete output selection',
+            'OUTPUT_TARGET_PROBE_FAILED':'target probe failed',
+            'CHAT_EDITOR_HAS_UNRELATED_DRAFT':'composer has existing draft',
+        }
+        phase_line='Output queued • '+waiting_reasons.get(stage,'waiting for text field')
+        if stage:exact+='\nOUTPUT PROBE: '+stage
     elif phase=='WAITING_FOR_CHATGPT_APP':
         phase_line='Reader waiting for ChatGPT'
     elif outstanding_count:
