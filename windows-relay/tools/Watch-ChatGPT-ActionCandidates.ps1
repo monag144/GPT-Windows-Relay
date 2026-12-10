@@ -97,11 +97,12 @@ function Read-DocumentCandidates($window){
             $node=$nodes.Item($i)
             $type=[string]$node.Current.ControlType.ProgrammaticName
             if($type -ne 'ControlType.Document'){continue}
-            $counts.documents++
             $tp=$null
             if(-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$tp)){continue}
             # Full range is required to see end-of-conversation packets; cap before parsing.
             $value=[string]$tp.DocumentRange.GetText(-1)
+            # Readiness requires a successful document read, not just a node.
+            $counts.documents++
             if($value.Length -gt $maxDocumentChars){
                 $value=$value.Substring($value.Length-$maxDocumentChars)
             }

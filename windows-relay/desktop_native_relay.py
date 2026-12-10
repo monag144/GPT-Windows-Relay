@@ -48,6 +48,7 @@ FORCE_READ_RECEIPTS = HOME / "force-read-receipts"
 FORCE_READ_HELPER = TOOLS / "Read-Foreground-Action.ps1"
 LOOP_INTERVAL = 0.5
 FOREGROUND_DELIVERY_INTERVAL = 1.0
+NO_TARGET_RETRY_INTERVAL = 3.0
 SOURCE_RE = re.compile(r"^CANDIDATE_(ID|PACKET_B64)=")
 MAX_TRANSPORT_BYTES = 100_000
 
@@ -241,10 +242,12 @@ def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
     ps = shutil.which("powershell.exe")
     if not ps:
         raise RuntimeError("WINDOWS_POWERSHELL_MISSING")
-    cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
+    cmd = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
            "-File", str(SCANNER), "-SinglePass", "-EmitPackets"]
+    # A background scan must not open a console or steal editor focus.
     proc = subprocess.run(cmd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=25)
+                          encoding="utf-8", errors="replace", timeout=25,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
         raise RuntimeError("UIA_SCANNER_EXIT_%s: %s" % (proc.returncode, proc.stderr[-300:]))
     if require_app:
@@ -924,6 +927,20 @@ def recover_submit_only(state: wr.State, aid: str):
              "ORIGIN=" + previous, "NO_EXECUTION_RETRY")
 
 
+def foreground_probe_due(now: float, deadline: float,
+                         deferred_hwnd: int | None, current_hwnd: int) -> bool:
+    """Recheck promptly on focus change, not in a tight no-target retry loop."""
+    return now >= deadline or (deferred_hwnd is not None
+                               and current_hwnd != deferred_hwnd)
+
+
+def foreground_probe_delay(delivery: dict | None) -> float:
+    if (isinstance(delivery, dict) and delivery.get("phase") == "READY"
+            and delivery.get("last_deferral") == "AWAITING_FOREGROUND_TEXT_FIELD"):
+        return NO_TARGET_RETRY_INTERVAL
+    return FOREGROUND_DELIVERY_INTERVAL
+
+
 def runner():
     if os.name != "nt" or msvcrt is None:
         raise RuntimeError("NATIVE_WINDOWS_ONLY")
@@ -956,6 +973,7 @@ def runner():
         seen = set()
         baseline_ready = False
         next_foreground_probe = 0.0
+        deferred_foreground_hwnd = None
         next_submit_only_probe = 0.0
         # This worker has its own journal lock and does not use ChatGPT UIA.
         # Slow API responses cannot delay the scanner or other native actions.
@@ -1001,7 +1019,10 @@ def runner():
                     and time.monotonic() >= next_submit_only_probe):
                 next_submit_only_probe = time.monotonic() + 5.0
                 try:
-                    candidates = state.list_claimable_submit_retries()
+                    # Only an explicitly pending saved draft is eligible.
+                    # An ambiguous prior submit must never be clicked again.
+                    candidates = [aid for aid in state.list_claimable_submit_retries()
+                                  if (state.outbound_lookup(aid) or {}).get("phase") == "SEND_PENDING"]
                     if candidates:
                         recover_submit_only(state, candidates[0])
                 except (RuntimeError, ValueError, wr.RelayError, OSError) as exc:
@@ -1012,13 +1033,24 @@ def runner():
             # foreground editor even when the ChatGPT app is closed.
             policy = configuration()
             if (policy["armed"] and policy["auto_send"] and not stop_requested()
-                    and time.monotonic() >= next_foreground_probe):
+                    and foreground_probe_due(time.monotonic(), next_foreground_probe,
+                                             deferred_foreground_hwnd,
+                                             current_foreground_hwnd())):
                 next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL
+                deferred_foreground_hwnd = None
                 try:
                     for aid in state.list_claimable_outbound_ids():
                         if delivery_held(aid):
                             continue
+                        attempted_hwnd = current_foreground_hwnd()
                         deliver(state, aid)
+                        delay = foreground_probe_delay(state.outbound_lookup(aid))
+                        if delay == NO_TARGET_RETRY_INTERVAL:
+                            # A verified no-target result was deferred untouched.
+                            # Keep FIFO and journal evidence; wait for focus change
+                            # or a bounded retry instead of repeatedly launching UIA.
+                            deferred_foreground_hwnd = attempted_hwnd
+                            next_foreground_probe = time.monotonic() + delay
                         break  # one foreground result per polling interval
                 except (RuntimeError, ValueError, wr.RelayError, OSError) as exc:
                     note("NATIVE_FOREGROUND_DELIVERY_ERROR=" + type(exc).__name__,
