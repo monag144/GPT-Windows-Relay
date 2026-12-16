@@ -33,6 +33,7 @@ TOOLS = ROOT / "tools"
 SCANNER = TOOLS / "Watch-ChatGPT-ActionCandidates.ps1"
 SENDER = TOOLS / "Send-ChatGPT-DesktopHeartbeat.ps1"
 FOREGROUND_SENDER = TOOLS / "Send-Foreground-TextResult.ps1"
+SMART_SCROLL = TOOLS / "Follow-ChatGPT-DesktopGeneration.ps1"
 HOME = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "GPTWindowsRelayDesktop"
 CONFIG = HOME / "desktop-control.json"
 STATE = HOME / "state.json"
@@ -917,6 +918,19 @@ def foreground_probe_delay(delivery: dict | None) -> float:
     return FOREGROUND_DELIVERY_INTERVAL
 
 
+def launch_smart_scroll():
+    """One native UIA follower, independent of command execution and egress."""
+    ps = shutil.which("powershell.exe")
+    if not ps or not SMART_SCROLL.is_file():
+        raise RuntimeError("NATIVE_SMART_SCROLL_UNAVAILABLE")
+    return subprocess.Popen(
+        [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-STA",
+         "-File", str(SMART_SCROLL), "-OwnerPid", str(os.getpid()),
+         "-IntervalMilliseconds", "1200"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def runner():
     if os.name != "nt" or msvcrt is None:
         raise RuntimeError("NATIVE_WINDOWS_ONLY")
@@ -977,7 +991,17 @@ def runner():
                 time.sleep(1)
         threading.Thread(target=forward_worker, name="command-courier-text-forwarder",
                          daemon=True).start()
+        smart_scroll_process = None
+        next_smart_scroll_start = 0.0
         while not configuration()["off"]:
+            if (time.monotonic() >= next_smart_scroll_start and
+                    (smart_scroll_process is None or smart_scroll_process.poll() is not None)):
+                next_smart_scroll_start = time.monotonic() + 10.0
+                try:
+                    smart_scroll_process = launch_smart_scroll()
+                    note("NATIVE_SMART_SCROLL_STARTED")
+                except (OSError, RuntimeError) as exc:
+                    note("NATIVE_SMART_SCROLL_UNAVAILABLE=" + type(exc).__name__)
             # One journal owner reconciles confirmed receipts regardless of
             # whether ChatGPT is open. This never sends or reexecutes packets.
             reconcile_receipt_requests(state)
@@ -1108,6 +1132,11 @@ def runner():
                               runner_error_type=type(exc).__name__,
                               runner_error_stage=runner_stage)
             time.sleep(LOOP_INTERVAL)
+        if smart_scroll_process is not None and smart_scroll_process.poll() is None:
+            try:
+                smart_scroll_process.terminate()
+            except OSError:
+                pass
         status_update(pid=None, phase="OFF")
         note("NATIVE_RELAY_OFF")
     return 0

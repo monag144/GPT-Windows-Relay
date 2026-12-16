@@ -50,7 +50,7 @@ $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile(
     '__SENDER__',[ref]$tokens,[ref]$errors)
 if($errors.Count -ne 0){throw ($errors | Out-String)}
-foreach($name in @('Test-EmptyOrPlaceholder','ConvertTo-CourierFrameComparison','Get-CourierDraftState')){
+foreach($name in @('Test-EmptyOrPlaceholder','ConvertTo-CourierFrameComparison','ConvertTo-CourierChatTransport','Get-CourierDraftState')){
     $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if($null -eq $node){throw ('Missing '+$name)}
     . ([scriptblock]::Create($node.Extent.Text))
@@ -66,6 +66,20 @@ if((Get-CourierDraftState $expected @($wire.Replace('12','1 2'))) -cne 'MISMATCH
 if((Get-CourierDraftState $expected @('human draft '+$wire)) -cne 'MISMATCH'){throw 'mixed draft accepted'}
 if((Get-CourierDraftState $expected @($wire.Replace('[/GPT_WINDOWS_RESULT]',''))) -cne 'MISMATCH'){throw 'partial frame accepted'}
 if((Get-CourierDraftState $expected @('','')) -cne 'NO_READ'){throw 'empty read accepted'}
+$rich='[GPT_WINDOWS_RESULT] {"id":"canary","stdout":"a  b '+[char]0x00e9+' '+[char]0x00a0+'","n":12} [/GPT_WINDOWS_RESULT]'
+$richExpected=ConvertTo-CourierFrameComparison $rich
+$transport=ConvertTo-CourierChatTransport $rich
+if($transport -match '[^\x20-\x7e]'){throw 'non-ASCII transport'}
+if(-not $transport.Contains('a\u0020\u0020b')){throw 'spaces not escaped'}
+if((Get-CourierDraftState $richExpected @($transport,"`n")) -cne 'MATCH'){throw 'ASCII frame or empty provider rejected'}
+$formatted=$transport.Replace('{"id"',('{'+[char]0x00a0+'"id"'))
+if((Get-CourierDraftState $richExpected @($formatted)) -cne 'MATCH'){throw 'UIA structural space rejected'}
+if((Get-CourierDraftState $richExpected @($transport.Replace('\u0020\u0020','\u0020'))) -cne 'MISMATCH'){throw 'changed escaped string accepted'}
+if((Get-CourierDraftState $richExpected @($transport.Replace('\u00a0','\u0020'))) -cne 'MISMATCH'){throw 'NBSP data silently changed'}
+$body=$transport.Substring('[GPT_WINDOWS_RESULT]'.Length)
+$body=$body.Substring(0,$body.LastIndexOf('[/GPT_WINDOWS_RESULT]'))
+$parsed=$body | ConvertFrom-Json
+if($parsed.stdout -cne ('a  b '+[char]0x00e9+' '+[char]0x00a0)){throw 'transport changed payload'}
 'EXACT_COMPARATOR=PASS'
 """.replace("__SENDER__", str(SENDER).replace("'", "''"))
         result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],

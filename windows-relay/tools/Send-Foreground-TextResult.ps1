@@ -557,7 +557,9 @@ function Test-ConversationReceiptNotComposer($target,[string]$marker){
 }
 
 function ConvertTo-CourierFrameComparison([string]$frame){
-    # Compare full lexical JSON tokens; ignore only inter-token whitespace.
+    # Compare all lexical JSON tokens, not the editor's visual presentation.
+    # Encode literal spaces and non-ASCII code units inside JSON strings.
+    # Do not collapse whitespace or discard any character inside a string.
     $open='[GPT_WINDOWS_RESULT]'
     $close='[/GPT_WINDOWS_RESULT]'
     $frame=$frame.Trim()
@@ -567,13 +569,52 @@ function ConvertTo-CourierFrameComparison([string]$frame){
     $body=$frame.Substring($open.Length,$frame.Length-$open.Length-$close.Length)
     $tokens=New-Object System.Collections.Generic.List[string]
     $end=0
-    foreach($m in [regex]::Matches($body,'\G(?:"(?:\\.|[^"\\])*"|[ \t\r\n]+|[{}\[\],:]|[^" \t\r\n{}\[\],:]+)')){
+    $lex='\G(?:"(?:\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])|[^"\\\x00-\x1f])*"|[\s\u200B\uFEFF]+|[{}\[\],:]|[^"\s\u200B\uFEFF{}\[\],:]+)'
+    foreach($m in [regex]::Matches($body,$lex)){
         if($m.Index -ne $end){return $null}
         $end=$m.Index+$m.Length
-        if($m.Value -notmatch '^[ \t\r\n]+$'){[void]$tokens.Add($m.Value)}
+        $token=$m.Value
+        if($token -match '^[\s\u200B\uFEFF]+$'){continue}
+        if($token.StartsWith('"')){
+            $token=[regex]::Replace($token,'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])|[^\x21-\x7e]',
+                [System.Text.RegularExpressions.MatchEvaluator]{
+                    param($part)
+                    $v=$part.Value
+                    if($v.StartsWith('\')){
+                        if($v -ceq '\/'){return '/'}
+                        if($v -notmatch '^\\u[0-9a-fA-F]{4}$'){return $v}
+                        $code=[Convert]::ToInt32($v.Substring(2),16)
+                    }else{$code=[int][char]$v}
+                    switch($code){
+                        8  {return '\b'}
+                        9  {return '\t'}
+                        10 {return '\n'}
+                        12 {return '\f'}
+                        13 {return '\r'}
+                        34 {return '\"'}
+                        92 {return '\\'}
+                    }
+                    if($code -ge 33 -and $code -le 126){return [string][char]$code}
+                    return ('\u{0:x4}' -f $code)
+                })
+        }
+        [void]$tokens.Add($token)
     }
     if($end -ne $body.Length -or $tokens.Count -eq 0){return $null}
     return [string]::Join([string][char]31,$tokens.ToArray())
+}
+
+function ConvertTo-CourierChatTransport([string]$frame){
+    # The persisted outbox and receipt are unchanged. Type compact ASCII
+    # JSON to avoid rich-editor whitespace shaping, then verify ALL tokens.
+    $comparison=ConvertTo-CourierFrameComparison $frame
+    if([string]::IsNullOrEmpty($comparison)){throw 'CHAT_FRAME_COMPARISON_INVALID'}
+    $compact=$comparison.Replace([string][char]31,'')
+    $transport='[GPT_WINDOWS_RESULT] '+$compact+' [/GPT_WINDOWS_RESULT]'
+    if((ConvertTo-CourierFrameComparison $transport) -cne $comparison){
+        throw 'CHAT_FRAME_TRANSPORT_CHANGED'
+    }
+    return $transport
 }
 
 function Get-CourierDraftState([string]$expected,[string[]]$reads){
@@ -705,7 +746,8 @@ function Recover-ExistingChatDraft($target,[string]$marker){
         }else{
             Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT'
             Write-Output ('SENDER_STAGE=SUBMIT_ONLY_DRAFT_READ_'+$script:exactDraftState)
-            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            # No click occurred; do not consume the one actual submission.
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         }
         return
     }
@@ -950,6 +992,9 @@ try{
     # JSON string line breaks are escaped. Flatten transport CR/LF in
     # chat composers, including rich Documents; never change the saved wire.
     $inputText=$script:wire
+    if(Test-ChatGPTSubmissionTarget $target){
+        $inputText=ConvertTo-CourierChatTransport $script:wire
+    }
     if($isChatComposer -or [string]$target.editor.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'){
         $inputText=$inputText -replace '[\r\n]+',' '
     }
@@ -1054,9 +1099,6 @@ try{
     if(-not [CourierForegroundInput]::GetCursorPos([ref]$cursor)){
         throw 'FOREGROUND_CURSOR_UNAVAILABLE'
     }
-    Write-Output 'SENDER_STAGE=CLICK_BEGIN'
-    Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN'
-    $submitStarted=$true
     try{
         if(-not [CourierForegroundInput]::SetCursorPos($cx,$cy)){
             throw 'FOREGROUND_SEND_CURSOR_FAILURE'
@@ -1064,8 +1106,13 @@ try{
         Assert-RunnerAllowed
         Assert-CurrentTarget $target
         if($isChatComposer -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
-            throw 'CHAT_DRAFT_CHANGED_BEFORE_CLICK'
+            Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
+            Write-Output 'RESULT=CHAT_SEND_PENDING'
+            exit 0
         }
+        $script:submitStarted=$true
+        Write-Output 'SENDER_STAGE=CLICK_BEGIN'
+        Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN'
         [CourierForegroundInput]::mouse_event([uint32]2,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 70
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
@@ -1112,7 +1159,8 @@ try{
             'SUBMIT_ONLY_SEND_CONTROL_NOT_READY',
             'SUBMIT_ONLY_BUTTON_OUTSIDE_WINDOW',
             'SUBMIT_ONLY_CURSOR_UNAVAILABLE',
-            'SUBMIT_ONLY_CURSOR_MOVE_FAILED')){
+            'SUBMIT_ONLY_CURSOR_MOVE_FAILED',
+            'SUBMIT_ONLY_DRAFT_CHANGED_BEFORE_CLICK')){
             Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_CLICK_CONFIRMED'
             Write-Output 'RESULT=FOREGROUND_NO_TARGET'
             exit 0
