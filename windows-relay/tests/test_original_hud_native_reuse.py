@@ -11,8 +11,11 @@ NATIVE = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
 
 class OriginalHUDReuseTests(unittest.TestCase):
     def test_existing_top_right_layout_retained(self):
-        self.assertIn("W,COMPACT_H,EXPANDED_H=560,184,386", HUD)
+        self.assertIn("W,COMPACT_H,EXPANDED_H=560,210,412", HUD)
         self.assertIn("root.overrideredirect(True)", HUD)
+        self.assertIn("x=max(12,sw-W-18); y=18", HUD)
+        self.assertIn('root.geometry(f"{W}x{COMPACT_H}+{x}+{y}")', HUD)
+        self.assertIn("EXPANDED_H if expanded else COMPACT_H", HUD)
         for label in ("START", "STOP", "RESTART", "OFF", "KILL"):
             self.assertIn("text=\""+label+"\"", HUD)
         self.assertIn("OWNER LOCK: ?", HUD)
@@ -31,7 +34,9 @@ class OriginalHUDReuseTests(unittest.TestCase):
 
     def test_native_hud_exposes_blocked_sender_without_new_window(self):
         self.assertIn("delivery_blocked=bool(report.get('delivery_blocked'))", HUD)
-        self.assertIn("DELIVERY BLOCKED", HUD)
+        self.assertIn("elif delivery_phase=='PRE_SUBMIT_FAILED':", HUD)
+        self.assertIn("Delivery paused • operator action required", HUD)
+        self.assertIn("LAST SENDER DIAGNOSTIC: ", HUD)
         self.assertIn("last_delivery_error", HUD)
         self.assertIn("title='STALLED'", HUD)
         self.assertIn("Auto Send: OFF", HUD)
@@ -58,11 +63,13 @@ class OriginalHUDReuseTests(unittest.TestCase):
         # The engine can ingest NEW actions while a prior outbound result is
         # persistently held. Do not hide the hold or falsely mark SUBMITTED.
         self.assertIn("title='READY'", HUD)
-        self.assertIn("phase=='DELIVERY_BLOCKED' and delivery_blocked", HUD)
+        self.assertIn("# Delivery holds are receipt-specific; they do not stop native ingress.", HUD)
+        self.assertIn("elif delivery_phase=='PRE_SUBMIT_FAILED':", HUD)
         self.assertIn("'title_phase':title", HUD)
-        self.assertIn("phase_line='CHATGPT OUTBOX HELD • '", HUD)
+        self.assertIn("phase_line='Delivery paused • operator action required'", HUD)
         self.assertIn("'native_delivery_phase':delivery_phase", HUD)
-        self.assertIn("DELIVERY BLOCKED: ", HUD)
+        self.assertIn("DELIVERY PHASE: ", HUD)
+        self.assertIn("LAST SENDER DIAGNOSTIC: ", HUD)
         self.assertIn("Pending deliveries closed as ABORTED", HUD)
         self.assertIn("Saved commands and results: RETAINED", HUD)
         self.assertIn("Composer: ", HUD)
@@ -71,15 +78,16 @@ class OriginalHUDReuseTests(unittest.TestCase):
     def test_historical_outbox_failures_do_not_override_running_engine_ready(self):
         self.assertIn("outstanding_count=(sum(",HUD)
         self.assertIn("'outbound_unresolved_count':outstanding_count",HUD)
-        self.assertIn("CHATGPT OUTBOX HISTORY • ",HUD)
+        self.assertIn("UNRESOLVED DELIVERIES: ",HUD)
+        self.assertIn("phase_line=str(outstanding_count)+' pending or unresolved deliveries'",HUD)
         self.assertIn("title='READY'",HUD)
         self.assertIn("'title_phase':title",HUD)
         self.assertIn('go_state["ready"]=(kind in ("ok","held"))',HUD)
         self.assertIn('bg="#188038" if armed and not snap.get("native_off")',HUD)
         self.assertNotIn('GO • HELD',HUD)
         self.assertNotIn('READY • HELD',HUD)
-        self.assertIn("phase_line='CHATGPT OUTBOX HELD • '",HUD)
-        self.assertIn("DELIVERY BLOCKED:",HUD)
+        self.assertIn("phase_line='Delivery paused • operator action required'",HUD)
+        self.assertIn("LAST SENDER DIAGNOSTIC: ",HUD)
 
     def test_force_clear_resets_outbox_and_composer_independently(self):
         self.assertIn('force_clear_btn=tk.Button(force_frame,text="FORCE CLEAR"',HUD)
@@ -117,8 +125,11 @@ class OriginalHUDReuseTests(unittest.TestCase):
         self.assertIn('go_btn=tk.Button(footer,text="GO"',HUD)
         self.assertIn('font=("Segoe UI",11,"bold")',HUD)
         self.assertIn('go_btn.pack(side="right",padx=(5,0))',HUD)
-        self.assertIn('auto_send_btn.pack(side="right")',HUD)
-        self.assertLess(HUD.index('go_btn.pack(side="right"'),HUD.index('auto_send_btn.pack(side="right")'))
+        self.assertIn('auto_policy.pack(side="right")',HUD)
+        self.assertIn('auto_read_btn.pack(side="top",fill="x",pady=(0,2))',HUD)
+        self.assertIn('auto_send_btn.pack(side="top",fill="x")',HUD)
+        self.assertLess(HUD.index('go_btn.pack(side="right"'),HUD.index('auto_policy.pack(side="right")'))
+        self.assertLess(HUD.index('auto_read_btn.pack('),HUD.index('auto_send_btn.pack('))
         self.assertIn('go_btn.configure(command=on_go)',HUD)
         self.assertIn('courier_hud_cli("go")',HUD)
         self.assertIn('name="command-courier-go",daemon=True',HUD)
@@ -140,11 +151,13 @@ class OriginalHUDReuseTests(unittest.TestCase):
     def test_go_does_not_hide_delivery_hold_when_new_commands_are_ready(self):
         self.assertIn('COURIER_GO=EXECUTION_READY_OUTBOUND_UNRESOLVED',HUD)
         self.assertIn('go_results.put(("held",None))',HUD)
-        self.assertIn('(snap.get("native_phase")=="DELIVERY_BLOCKED" and',HUD)
-        self.assertIn('"FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",', HUD)
-        self.assertIn('"WAITING_FOR_CHATGPT_APP") or', HUD)
+        ready_check=HUD.split('destination_ready=(snap.get("native_phase") in',1)[1].split('go_btn.configure(',1)[0]
+        for phase in ("IDLE","FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",
+                      "WAITING_FOR_CHATGPT_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"):
+            self.assertIn('"'+phase+'"',ready_check)
         self.assertIn('bg="#188038" if armed and not snap.get("native_off") else "#3c4043"',HUD)
-        self.assertIn("CHATGPT OUTBOX HELD",HUD)
+        self.assertIn("Delivery paused • operator action required",HUD)
+        self.assertIn("pending or unresolved deliveries",HUD)
 
     def test_recovery_buttons_follow_actual_last_delivery_phase(self):
         self.assertIn("'native_delivery_phase':delivery_phase",HUD)

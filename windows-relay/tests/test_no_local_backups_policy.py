@@ -1,5 +1,6 @@
 """Offline regression checks for the 2026-10-12 no-on-device-backups rule."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import unittest
@@ -50,10 +51,26 @@ class NoLocalBackupsPolicyTests(unittest.TestCase):
         self.assertIn("Get-Content -LiteralPath $pol -Raw", source)
 
     def test_archive_not_tracked_on_current_working_branch(self):
+        # Ignore incomplete inherited command-line config pairs, not the
+        # actual Git index or its ordinary configuration. Never skip this test.
+        env = os.environ.copy()
+        try:
+            count = int(env.get("GIT_CONFIG_COUNT", "0"))
+        except ValueError:
+            count = -1
+        if count < 0 or any(
+            "GIT_CONFIG_KEY_"+str(i) not in env or
+            "GIT_CONFIG_VALUE_"+str(i) not in env
+            for i in range(count)
+        ):
+            env["GIT_CONFIG_COUNT"] = "0"
+            for key in list(env):
+                if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+                    env.pop(key)
         completed = subprocess.run(
             ["git", "ls-files", "--", "STUPID BACKUPS DO NOT USE"],
             cwd=str(ROOT), text=True, capture_output=True,
-            timeout=15, check=False,
+            timeout=15, check=False, env=env,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertFalse(completed.stdout.strip(), completed.stdout)

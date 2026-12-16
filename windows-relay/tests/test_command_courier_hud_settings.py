@@ -77,7 +77,7 @@ class CourierHudStartupTests(unittest.TestCase):
         self.assertIn('settings_frame=tk.Frame(panel,bg=PANEL)', HUD_SOURCE)
         self.assertIn('active_frame=settings_frame if settings_open else details_frame', HUD_SOURCE)
         self.assertIn('root.overrideredirect(True)', HUD_SOURCE)
-        self.assertIn('W,COMPACT_H,EXPANDED_H=560,184,386', HUD_SOURCE)
+        self.assertIn('W,COMPACT_H,EXPANDED_H=560,210,412', HUD_SOURCE)
         self.assertNotIn('tk.Toplevel(', HUD_SOURCE)
 
     def test_hud_focus_for_send_recovery_never_resends_whole_result(self):
@@ -119,11 +119,14 @@ class CourierHudStartupTests(unittest.TestCase):
             snap=hud.native_snapshot()
         self.assertEqual(snap["title"],"READY")
         self.assertEqual(snap["title_phase"],"READY")
-        self.assertIn("CHATGPT OUTBOX HELD",snap["phase"])
+        self.assertEqual(snap["phase"],"Delivery paused • operator action required")
+        self.assertEqual(snap["outbound_unresolved_count"],1)
         self.assertEqual(snap["native_delivery_phase"],"PRE_SUBMIT_FAILED")
         self.assertTrue(snap["native_armed"])
         self.assertTrue(snap["online"])
-        self.assertIn("DELIVERY BLOCKED:",snap["exact"])
+        self.assertIn("DELIVERY PHASE: PRE_SUBMIT_FAILED",snap["exact"])
+        self.assertIn("LAST SENDER DIAGNOSTIC: COMPOSER_SET_BUT_SEND_NOT_ENABLED",snap["exact"])
+        self.assertIn("UNRESOLVED DELIVERIES: 1",snap["exact"])
 
     def test_pending_chat_send_does_not_mislabel_running_engine_stalled(self):
         aid="PCE19-RECOVERABLE-SEND-PENDING-001"
@@ -139,8 +142,9 @@ class CourierHudStartupTests(unittest.TestCase):
             snap=hud.native_snapshot()
         self.assertEqual(snap["title"],"READY")
         self.assertEqual(snap["outbound_unresolved_count"],1)
-        self.assertIn("CHAT SEND PENDING",snap["phase"])
-        self.assertNotIn("CHATGPT OUTBOX HELD",snap["phase"])
+        self.assertEqual(snap["phase"],"Send pending • verified draft")
+        self.assertEqual(snap["native_delivery_phase"],"SEND_PENDING")
+        self.assertNotIn("Delivery paused",snap["phase"])
         self.assertTrue(snap["online"])
 
     def test_stale_send_pending_status_does_not_override_actual_saved_phase(self):
@@ -155,8 +159,31 @@ class CourierHudStartupTests(unittest.TestCase):
              mock.patch.object(hud,"read_json",return_value=persisted), \
              mock.patch.object(hud,"action_detail",return_value=(None,None)):
             snap=hud.native_snapshot()
-        self.assertNotIn("CHAT SEND PENDING",snap["phase"])
+        self.assertEqual(snap["phase"],"Delivery confirmed")
+        self.assertEqual(snap["native_delivery_phase"],"SUBMITTED")
         self.assertEqual(snap["outbound_unresolved_count"],0)
+
+    def test_historical_held_receipt_does_not_override_new_engine_status(self):
+        aid="PCE18-NEW-RESULT"
+        report={"native_running":True,"native_armed":True,"native_off":False,
+                "auto_send":True,"phase":"IDLE","delivery_blocked":True,
+                "last_action":aid,"last_result":"SUBMITTED",
+                "last_delivery_error":"PRIOR_RECEIPT_ERROR"}
+        persisted={"outbound_deliveries":{
+            "PCE18-OLD-HELD":{"phase":"PRE_SUBMIT_FAILED","attempt_count":1},
+            aid:{"phase":"SUBMITTED","attempt_count":1}}}
+        with mock.patch.object(native,"get_status",return_value=report), \
+             mock.patch.object(hud,"read_json",return_value=persisted), \
+             mock.patch.object(hud,"action_detail",return_value=(None,None)):
+            snap=hud.native_snapshot()
+        self.assertEqual(snap["title"],"READY")
+        self.assertTrue(snap["online"])
+        self.assertEqual(snap["native_delivery_phase"],"SUBMITTED")
+        self.assertEqual(snap["outbound_unresolved_count"],1)
+        self.assertEqual(snap["phase"],"1 pending or unresolved deliveries")
+        self.assertIn("DELIVERY PHASE: SUBMITTED",snap["exact"])
+        self.assertIn("UNRESOLVED DELIVERIES: 1",snap["exact"])
+        self.assertIn("LAST SENDER DIAGNOSTIC: PRIOR_RECEIPT_ERROR",snap["exact"])
 
     def test_force_clear_runs_only_standalone_powershell_composer_action(self):
         result=SimpleNamespace(returncode=0,stdout=(

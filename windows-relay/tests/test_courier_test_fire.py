@@ -216,7 +216,7 @@ class TestFireTests(unittest.TestCase):
         self.assertIn('debug_results=queue.Queue()',text)
         self.assertIn('if receipt.get("result")!="PASS":',text)
         self.assertIn('debug_test_btn.configure(state="disabled")',text)
-        self.assertIn("W,COMPACT_H,EXPANDED_H=560,184,386",text)
+        self.assertIn("W,COMPACT_H,EXPANDED_H=560,210,412",text)
         self.assertNotIn("Toplevel(",text)
         handler=text.split('    def run_debug_action(action):',1)[1].split(
             '    debug_test_btn.configure(command=',1)[0]

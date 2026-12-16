@@ -196,7 +196,21 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertNotIn("\n}\n){\n", SENDER)
         self.assertIn("AWAITING_TEXT_FIELD", NATIVE)
         self.assertNotIn("Get-ChatGPTWindow", SENDER)
-        self.assertNotIn("ProcessName -ieq 'ChatGPT'", SENDER)
+        # Generic target discovery must not require ChatGPT. The opaque
+        # native text fallback explicitly excludes ChatGPT: its composer
+        # must be verified through UIA before any submission.
+        discovery = SENDER.split("function Get-ForegroundEditable(", 1)[1].split(
+            "function Read-EditorText", 1)[0]
+        self.assertNotIn("ProcessName -ieq 'ChatGPT'", discovery)
+        self.assertNotIn("ProcessName -ine 'ChatGPT'", discovery)
+        fallback = SENDER.split("function Resolve-FocusedNativeOutput(", 1)[1].split(
+            "function Get-SelectedOutputEditable", 1)[0]
+        self.assertIn("if($null -eq $proc -or $proc.ProcessName -ieq 'ChatGPT'){return $null}", fallback)
+        self.assertLess(fallback.index("ProcessName -ieq 'ChatGPT'"),
+                        fallback.index("[CourierNativeEditor]::FocusedChild"))
+        chat_submit = SENDER.split("function Test-ChatGPTSubmissionTarget(", 1)[1].split(
+            "function Invoke-ExistingDraftSubmit(", 1)[0]
+        self.assertIn("if($proc.ProcessName -ine 'ChatGPT'){return $false}", chat_submit)
         self.assertNotIn("VK_RETURN", SENDER)
         self.assertNotIn("SendKeys", SENDER)
         self.assertNotIn("subprocess.run(", SENDER)
