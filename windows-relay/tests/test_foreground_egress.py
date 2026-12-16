@@ -159,7 +159,8 @@ class ForegroundResultTests(unittest.TestCase):
         owner = NATIVE.split("def runner():", 1)[1].split("HUD_MODE =", 1)[0]
         self.assertIn("FOREGROUND_SENDER", NATIVE)
         self.assertIn("state.defer_outbound_delivery(aid)", NATIVE)
-        self.assertIn("next_foreground_probe = time.monotonic() + 2.0", owner)
+        self.assertIn("next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL", owner)
+        self.assertIn("foreground_probe_delay(state.outbound_lookup(aid))", owner)
         self.assertLess(owner.index("for aid in state.list_claimable_outbound_ids()"),
                         owner.index("candidates = read_scan(require_app=True)"))
         self.assertEqual(owner.count("for aid in state.list_claimable_outbound_ids()"), 1)
@@ -168,7 +169,7 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("creationflags=getattr(subprocess, \"CREATE_NO_WINDOW\", 0)", NATIVE)
         hud = (ROOT / "hud.py").read_text(encoding="utf-8")
         self.assertIn("Foreground text field • auto-detect • no configured input", hud)
-        self.assertIn("OUTPUT QUEUED • waiting for focused text field", hud)
+        self.assertIn("phase_line='Output queued • '+waiting_reasons.get(stage,'waiting for text field')", hud)
         self.assertIn("elif phase=='AWAITING_TEXT_FIELD': title='READY'", hud)
         cli = (ROOT / "command_courier.py").read_text(encoding="utf-8")
         self.assertIn('"AWAITING_TEXT_FIELD"', cli)
@@ -190,7 +191,7 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("windowsterminal|openconsole|conhost|wt)$", SENDER)
         self.assertIn("$focused=[System.Windows.Automation.AutomationElement]::FocusedElement", SENDER)
         self.assertIn("$inputText=$script:wire", SENDER)
-        self.assertIn('Replace("`r",\' \').Replace("`n",\' \')', SENDER)
+        self.assertIn("$inputText=$inputText -replace '[\\r\\n]+',' '", SENDER)
         self.assertEqual(SENDER.count("function Read-EditorText"), 1)
         self.assertNotIn("\n}\n){\n", SENDER)
         self.assertIn("AWAITING_TEXT_FIELD", NATIVE)
@@ -204,7 +205,7 @@ class ForegroundResultTests(unittest.TestCase):
         # Automatic focus must not depend on a prior click in the composer.
         self.assertIn("function Test-EligibleEditor(", SENDER)
         self.assertIn("function Focus-CandidateEditor(", SENDER)
-        self.assertIn("function Get-ForegroundEditable {", SENDER)
+        self.assertIn("function Get-ForegroundEditable([switch]$FocusedOnly)", SENDER)
         self.assertIn("$window.FindAll(", SENDER)
         self.assertIn("FOREGROUND_EDITOR_AUTOFOCUSED", SENDER)
         self.assertIn("$editor.SetFocus()", SENDER)
@@ -212,7 +213,8 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("SetCursorPos", SENDER)
         self.assertIn("if($named.Count -eq 1)", SENDER)
         self.assertIn("elseif($all.Count -eq 1)", SENDER)
-        self.assertIn("else{return $null}  # Ambiguous fields", SENDER)
+        self.assertIn("$script:targetProbe='MULTIPLE_WRITABLE_EDITORS'", SENDER)
+        self.assertIn("$script:targetProbe='NO_WRITABLE_EDITOR'", SENDER)
         self.assertIn("Test-EligibleEditor $window $focused", SENDER)
         self.assertIn("IsPassword", SENDER)
         self.assertIn("Read-EditorText $target", SENDER)
@@ -369,6 +371,22 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertEqual(delivery["phase"], "SEND_PENDING")
         self.assertEqual(delivery["submit_only_attempt_count"], 0)
         self.assertEqual(self.state.lookup(self.aid)["status"], "OK")
+
+    def test_send_only_readback_mismatch_defers_without_reexecution(self):
+        self.state.data["outbound_deliveries"][self.aid]["phase"] = "SEND_PENDING"
+        self.state.save()
+        which, process = self.sender(
+            "SENDER_STAGE=SUBMIT_ONLY_DRAFT_NOT_EXACT\n"
+            "SENDER_STAGE=SUBMIT_ONLY_DRAFT_READ_MISMATCH\n"
+            "RESULT=FOREGROUND_NO_TARGET\n")
+        with which, process as invoked, mock.patch.object(native, "process_packet") as no_exec:
+            native.recover_submit_only(self.state, self.aid)
+        invoked.assert_called_once()
+        no_exec.assert_not_called()
+        record = self.state.outbound_lookup(self.aid)
+        self.assertEqual(record["phase"], "SEND_PENDING")
+        self.assertEqual(record["submit_only_attempt_count"], 0)
+        self.assertEqual(record["last_send_only_deferral"], "NO_VERIFIED_OWN_CHAT_DRAFT")
 
     def test_send_only_uncertain_is_not_retried_or_reexecuted(self):
         # The first Send may have succeeded even without a visible receipt.

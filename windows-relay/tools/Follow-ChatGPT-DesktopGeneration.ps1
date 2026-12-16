@@ -87,6 +87,7 @@ function Invoke-VerifiedBottom($chat,$controls){
         [System.Windows.Automation.ControlType]::Document)
     $docs=$chat.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
     $eligible=@()
+    $textRanges=@()
     foreach($doc in $docs){
         try{
             if($doc.Current.IsOffscreen -or -not $doc.Current.IsEnabled){continue}
@@ -94,6 +95,7 @@ function Invoke-VerifiedBottom($chat,$controls){
             if(-not $doc.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$text)){continue}
             $readonly=$text.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
             if($readonly -isnot [bool] -or -not $readonly){continue}
+            $textRanges+= @{text=$text}
             $scroll=$null
             if($doc.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
                $scroll.Current.VerticallyScrollable){
@@ -107,13 +109,28 @@ function Invoke-VerifiedBottom($chat,$controls){
         $scroll.SetScrollPercent(-1,100)
         return 'DOCUMENT_SCROLL'
     }
+    # Some native WebView providers expose TextPattern but not ScrollPattern.
+    # Scroll the end of the unique read-only document into view without
+    # selecting text or sending End to the focused composer.
+    if($eligible.Count -eq 0 -and $textRanges.Count -eq 1 -and (Test-SameForeground $chat)){
+        try{
+            $whole=$textRanges[0].text.DocumentRange
+            $tail=$whole.Clone()
+            $tail.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                $whole,[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End)
+            if(Test-SameForeground $chat){
+                $tail.ScrollIntoView($false)
+                return 'DOCUMENT_END_RANGE'
+            }
+        }catch{}
+    }
     return 'NO_UNIQUE_SCROLL_CONTROL'
 }
 function Invoke-FollowPass($previousHwnd,[switch]$Inspect){
     $chat=Get-ForegroundChat
     if($null -eq $chat){return @{active=$false;hwnd=[IntPtr]::Zero;action='NO_FOREGROUND_CHAT';generation=0;bottom=0}}
     $controls=Get-VisibleChatControls $chat
-    $active=($controls.generation.Count -eq 1)
+    $active=($controls.generation.Count -gt 0)
     $action='IDLE'
     # Follow continuously while generating, then do one final pass for the
     # tail rendered as the stop control disappears. Never follow idle chats.
