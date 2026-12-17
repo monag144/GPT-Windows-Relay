@@ -290,3 +290,8 @@ Purpose: Inspect the two matching portal tabs separately for an existing authent
 Outcome: OK, exit 0. Both portal tabs displayed the unauthenticated login page. AUTHENTICATION_REQUIRED; CHATGPT_RESTORED: True. No payroll writes; aggregate remains unread. Existing authenticated session is unavailable in either inspected tab.
 031 | PAYCOM-20261216-031 | Dispatch prepared; receipt pending
 Purpose: Restore authentication through the existing browser and previously authorized login procedure, retaining the browser-autofilled password. Submit at most once; inspect resulting state without reading credential values into output. No payroll writes. If a separate authentication challenge occurs, report the blocker. The remaining scheduled shifts have not yet occurred.
+
+031 | PAYCOM-20261216-031 | 2026-12-17 07:25:10–07:25:15 UTC | 5,536 ms
+Outcome: OK, exit 0 at relay level; authentication rejected by portal: incorrect username/password/SSN combination. CHATGPT_RESTORED: True. No payroll writes. Autofill alone was insufficient, consistent with the earlier login recovery sequence.
+032 | PAYCOM-20261216-032 | Dispatch prepared; receipt pending
+Purpose: Repeat the previously successful correction of the authorized username and identification suffix, preserving the browser-autofilled password. Submit once and inspect only authentication-status controls. If rejected again, stop authentication retries to avoid account lockout. No secrets included in public log; no payroll writes requested.
