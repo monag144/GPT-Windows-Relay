@@ -210,4 +210,60 @@ ENGINEERING LESSONS / REUSABLE PROCEDURE
 12. Keep authentication secrets, personal payroll data and unrelated browser content out
     of public repository logs.
 
+DIRECTOR'S MISSION REVIEW AND TRAINING DESIGNATION — 2026-12-16 (PST)
+
+Mission status: OPEN / PARTIALLY COMPLETED.
+Documentation status: COMPLETE for the 27 recorded dispatches.
+
+The Director clarified that the intended mission was to reconcile and apply the
+hours shown in the management-approved schedule to the employee timecard, under
+the Director's explicit authorization. The earlier success designation covered
+only the three completed-shift rows, not the full authorized schedule. The
+Director does not accept that narrower scope as mission completion.
+
+Authorization to carry out the requested timecard operation was supplied by
+the Director, who identified the schedule as management-approved. This is a
+record of the Director's instruction, not independent verification of schedule
+contents, attendance, or the employer's timekeeping policy. Entries must reflect
+the applicable authorized recording procedure and actual compensable hours;
+scheduled hours alone do not establish attendance or justify false punches.
+Any prospective schedule entries must be distinguished from actual worked-time
+records and handled only if the system and employer permit that procedure.
+
+Remaining work: reconcile every in-scope schedule entry against the current
+timecard, identify missing or discrepant authorized entries, resolve any
+attendance or policy exceptions, apply the permissible missing entries without
+duplicating existing punches, and reread the final timecard and aggregate.
+The specific outstanding rows and hours are not established by this public-safe
+audit. Do not fabricate them. No additional payroll operation was performed
+as part of this addendum.
+
+TRAINING DESIGNATION — AUTONOMOUS AND ADAPTIVE RELAY OPERATIONS
+
+The Director designates this case as reference/training material for future
+autonomous relay agents and adaptive desktop-operation workflows. The Director
+expressed pride in the relay's demonstrated ability to adapt to real application
+state, recover from failures, and accomplish useful work while the operator was
+away. Preserve both successful and unsuccessful attempts as learning evidence.
+
+Key learning objectives:
+- Maintain the original authorized mission scope and track remaining work.
+- Separate execution success, result delivery, UI submission, persisted state,
+  and complete mission acceptance; none is a substitute for another.
+- Adapt to unexpected application titles, changing controls, asynchronous
+  refreshes, and partial success using fresh observations rather than assumptions.
+- Reconcile persisted effects before retrying a failed or unconfirmed operation.
+- Continue authorized, feasible work autonomously; escalate only genuine
+  unresolved authority, factual, or technical blockers.
+- Record a clear completion ledger, evidence for each objective, unresolved
+  items, and the reason for stopping. Never declare a narrower task complete
+  as though the full original mission had been fulfilled.
+- Use sanitized records for training/reference. Preserve credential and payroll
+  privacy; no raw private receipts, personal identifiers, or secrets in the
+  public repository.
+
+Training designation is recorded here; no model training or automated ingestion
+has been performed or claimed. The original operation history and accounting
+remain unchanged.
+
 END OF LOG
