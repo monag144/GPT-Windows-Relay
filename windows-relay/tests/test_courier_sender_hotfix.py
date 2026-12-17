@@ -31,7 +31,7 @@ class SenderHotfixTests(unittest.TestCase):
             "function Invoke-ExistingDraftSubmit(",1)[0]
         self.assertIn("$matchesFound.Count -eq 1",helper)
         self.assertIn("Test-ExactOwnDraft $candidate $marker",helper)
-        self.assertIn("Test-EditorContainsMarker $candidate $marker",helper)
+        self.assertNotIn("Test-EditorContainsMarker $candidate $marker",helper)
         self.assertIn("background=$true",helper)
         for term in ("SetFocus(", "TypeUnicode(", "mouse_event", "SetForegroundWindow"):
             self.assertNotIn(term,helper)
@@ -48,7 +48,24 @@ class SenderHotfixTests(unittest.TestCase):
         self.assertIn("$part.CompareEndpoints($end,$range,$end)",helper)
         self.assertIn("$i -lt 512",helper)
         self.assertIn("Read-CourierTextRangeInChunks $range",SOURCE)
+        verify=SOURCE.split("function Test-ExactOwnDraft(",1)[1].split(
+            "function Test-ChatGPTSubmissionTarget(",1)[0]
+        self.assertNotIn("$range.FindText(",verify)
         self.assertNotIn(".Select()",helper)
+
+    def test_pending_recovery_searches_even_if_other_chat_is_foreground(self):
+        self.assertIn("-not (Test-ExactOwnDraft $target $NativeReceiptMarker)",SOURCE.split(
+            "if($SubmitExistingOnly -and",1)[1].split("}catch{",1)[0])
+
+    def test_draft_inspection_is_read_only_and_payload_free(self):
+        helper=SOURCE.split("function Inspect-PendingChatDraft(",1)[1].split(
+            "function Invoke-ExistingDraftSubmit(",1)[0]
+        for term in ("ValuePattern","TextPattern","ChunkedTextPattern","send_invoke","outbox_length"):
+            self.assertIn(term,helper)
+        for forbidden in ("SetFocus(", "TypeUnicode(", "mouse_event", ".Invoke()", "SetForegroundWindow"):
+            self.assertNotIn(forbidden,helper)
+        self.assertIn("if($InspectPendingDraft){",SOURCE)
+        self.assertIn("$directInvoke.Invoke()",SOURCE)
 
     def test_recovery_prefers_native_invoke(self):
         helper=SOURCE.split("function Invoke-ExistingDraftSubmit(",1)[1].split(

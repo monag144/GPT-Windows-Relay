@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory=$true,ParameterSetName='Deliver')][string]$NativeActionId,
     [Parameter(Mandatory=$true,ParameterSetName='Deliver')][string]$NativeReceiptMarker,
     [Parameter(ParameterSetName='Deliver')][switch]$SubmitExistingOnly,
+    [Parameter(ParameterSetName='Deliver')][switch]$InspectPendingDraft,
     [Parameter(Mandatory=$true,ParameterSetName='Capture')][switch]$CaptureOutputTarget
 )
 $ErrorActionPreference='Stop'
@@ -798,12 +799,12 @@ function Test-ExactOwnDraft($target,[string]$marker){
         if($script:exactDraftState -eq 'NO_OWN_COMPLETE_FRAME' -and $null -ne $t){
             try{
                 $range=$t.DocumentRange
-                if($null -ne $range.FindText($marker,$false,$false) -and
-                   $null -ne $range.FindText('[/GPT_WINDOWS_RESULT]',$false,$false)){
-                    $full=Read-CourierTextRangeInChunks $range
-                    if($null -ne $full){
-                        $script:exactDraftState=Get-CourierSubmissionState $expected @($full) $NativeActionId $marker
-                    }
+                # FindText can fail for the same long document whose
+                # GetText was truncated. Do not require it before attempting
+                # the independent bounded range reconstruction.
+                $full=Read-CourierTextRangeInChunks $range
+                if($null -ne $full){
+                    $script:exactDraftState=Get-CourierSubmissionState $expected @($full) $NativeActionId $marker
                 }
             }catch{}
         }
@@ -846,8 +847,9 @@ function Get-BackgroundPendingChatTarget([string]$marker){
                 if(-not (Test-EligibleEditor $window $node)){continue}
                 $candidate=@{window=$window;editor=$node;handle=$hwnd;
                     runtimeId=($node.GetRuntimeId() -join ',');native=$false;background=$true}
-                if((Test-EditorContainsMarker $candidate $marker) -and
-                   (Test-ExactOwnDraft $candidate $marker)){
+                # A failed marker search is not proof of a missing draft.
+                # The full verifier also performs independent chunked reads.
+                if(Test-ExactOwnDraft $candidate $marker){
                     $matchesFound+= $candidate
                 }
             }
@@ -855,6 +857,71 @@ function Get-BackgroundPendingChatTarget([string]$marker){
     }
     if($matchesFound.Count -eq 1){return $matchesFound[0]}
     return $null
+}
+
+function Get-DraftReadMetadata([string]$kind,[string]$body,[string]$marker,[string]$expected){
+    $comparison=ConvertTo-CourierFrameComparison $body
+    return [ordered]@{
+        provider=$kind;length=$body.Length;
+        opening=$body.Contains('[GPT_WINDOWS_RESULT]');
+        closing=$body.Contains('[/GPT_WINDOWS_RESULT]');
+        receipt=$body.Contains($marker);
+        exact=($null -ne $comparison -and $comparison -ceq $expected);
+        owned_complete=(Get-CourierOwnedFrame $body $NativeActionId $marker)
+    }
+}
+
+function Inspect-PendingChatDraft([string]$marker){
+    # Read-only live evidence, independent of focus, arming, selection and
+    # send policy. Never print composer text, titles, tokens or payloads.
+    $expected=ConvertTo-CourierFrameComparison $script:wire
+    $report=@()
+    $root=[System.Windows.Automation.AutomationElement]::RootElement
+    $windows=$root.FindAll([System.Windows.Automation.TreeScope]::Children,
+                           [System.Windows.Automation.Condition]::TrueCondition)
+    foreach($window in $windows){
+        try{
+            $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
+            if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT'){continue}
+            $hwnd=[IntPtr]$window.Current.NativeWindowHandle
+            $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                   [System.Windows.Automation.Condition]::TrueCondition)
+            foreach($node in $nodes){
+                if(-not (Test-EligibleEditor $window $node)){continue}
+                $candidate=@{window=$window;editor=$node;handle=$hwnd;
+                    runtimeId=($node.GetRuntimeId() -join ',');native=$false;background=$true}
+                $reads=@()
+                $v=$null
+                $t=$null
+                try{
+                    if($node.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$v)){
+                        $reads+= Get-DraftReadMetadata 'ValuePattern' ([string]$v.Current.Value) $marker $expected
+                    }
+                }catch{}
+                try{
+                    if($node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){
+                        $range=$t.DocumentRange
+                        $reads+= Get-DraftReadMetadata 'TextPattern' ([string]$range.GetText(-1)) $marker $expected
+                        $full=Read-CourierTextRangeInChunks $range
+                        if($null -ne $full){
+                            $reads+= Get-DraftReadMetadata 'ChunkedTextPattern' $full $marker $expected
+                        }
+                    }
+                }catch{}
+                $send=Find-SendButton $candidate
+                $invoke=$null
+                $invokable=($null -ne $send -and $send.TryGetCurrentPattern(
+                    [System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke))
+                $report+= [ordered]@{
+                    hwnd=$hwnd.ToInt64();foreground=([CourierForegroundInput]::GetForegroundWindow() -eq $hwnd);
+                    composer_focused=[bool]$node.Current.HasKeyboardFocus;
+                    send_enabled=($null -ne $send);send_invoke=$invokable;reads=$reads
+                }
+            }
+        }catch{}
+    }
+    [ordered]@{action=$NativeActionId;outbox_length=$script:wire.Length;composers=$report} |
+        ConvertTo-Json -Depth 8 -Compress
 }
 
 function Invoke-ExistingDraftSubmit($target,$send){
@@ -1070,6 +1137,10 @@ try{
        $payload.native_delivery_receipt -cne $NativeReceiptMarker){
         throw 'FOREIGN_RESULT_ID_RECEIPT_MISMATCH'
     }
+    if($InspectPendingDraft){
+        Inspect-PendingChatDraft $NativeReceiptMarker
+        exit 0
+    }
     Assert-RunnerAllowed
     try{
         Initialize-OutputPolicy
@@ -1087,7 +1158,8 @@ try{
                 $target=$null
             }
             if($SubmitExistingOnly -and
-               ($null -eq $target -or -not (Test-ChatGPTSubmissionTarget $target))){
+               ($null -eq $target -or -not (Test-ChatGPTSubmissionTarget $target) -or
+                -not (Test-ExactOwnDraft $target $NativeReceiptMarker))){
                 $pending=Get-BackgroundPendingChatTarget $NativeReceiptMarker
                 if($null -ne $pending){
                     $target=$pending
@@ -1301,8 +1373,24 @@ try{
             exit 5
         }
     }
-    # Initial submission and send-only recovery use the same explicit
-    # Send control.  Never treat Enter as a substitute for clicking Send.
+    # Prefer direct UIA invocation for the initial ChatGPT submission too.
+    # Only one activation is allowed; never fall back after an Invoke attempt.
+    $directInvoke=$null
+    if((Test-ChatGPTSubmissionTarget $target) -and
+       $send.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$directInvoke)){
+        Assert-RunnerAllowed
+        Assert-CurrentTarget $target
+        if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+            Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
+            Write-Output 'RESULT=CHAT_SEND_PENDING'
+            exit 0
+        }
+        $script:submitStarted=$true
+        Write-Output 'SENDER_STAGE=CLICK_BEGIN'
+        Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN'
+        $directInvoke.Invoke()
+    }else{
+    # Physical click fallback, only before any invocation.
     $box=$send.Current.BoundingRectangle
     $rootBox=$target.window.Current.BoundingRectangle
     $cx=[int][Math]::Round(($box.Left+$box.Right)/2)
@@ -1334,6 +1422,7 @@ try{
         [CourierForegroundInput]::mouse_event([uint32]4,0,0,0,[UIntPtr]::Zero)
     }finally{
         [void][CourierForegroundInput]::SetCursorPos($cursor.X,$cursor.Y)
+    }
     }
     Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_COMPLETED'
     Write-Output 'SENDER_STAGE=CLICK_COMPLETED'
