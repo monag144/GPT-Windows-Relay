@@ -28,6 +28,8 @@ $script:quietUntil=[DateTime]::MinValue
 $script:lastGenerating=$false
 $script:lastCommandToken=$null
 $script:lastScrollDiagnostic=''
+$script:lastScrollWrite=[DateTime]::MinValue
+$script:scrollPassCount=0
 function Test-FollowAllowed {
     try {
         foreach($flag in @('.relay-paused','.relay-off','.relay-kill','.relay-kill-hud')){
@@ -294,19 +296,38 @@ function Invoke-FollowPass($previousHwnd,[switch]$Inspect){
     return @{active=$active;hwnd=$chat.hwnd;action=$action;generation=$controls.generation.Count;bottom=$controls.bottom.Count}
 }
 function Write-FollowDiagnostic($pass){
-    # Bounded status only, no transcript or accessibility text. Replace
-    # atomically so the live probe can distinguish activity from no-op.
-    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom)
-    if($key -ceq $script:lastScrollDiagnostic){return}
-    $script:lastScrollDiagnostic=$key
+    # Record transitions immediately and renew a heartbeat on steady state.
+    # Only commit the cache after publication succeeds, so transient errors
+    # cannot permanently suppress a retry of the same diagnostic.
+    $script:scrollPassCount++
+    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom+':'+$pass.active)
+    $now=[DateTime]::UtcNow
+    if($key -ceq $script:lastScrollDiagnostic -and
+       ($now-$script:lastScrollWrite).TotalSeconds -lt 5){return}
     $temp=$scrollStatusPath+'.'+$PID+'.tmp'
     try{
         $data=[ordered]@{action=$pass.action;generation=$pass.generation;bottom=$pass.bottom;
-                       active=$pass.active;updated_utc=[DateTime]::UtcNow.ToString('o')}
+                       active=$pass.active;worker_pid=$PID;owner_pid=$OwnerPid;
+                       pass_count=$script:scrollPassCount;updated_utc=$now.ToString('o')}
         [IO.File]::WriteAllText($temp,($data | ConvertTo-Json -Compress))
-        if([IO.File]::Exists($scrollStatusPath)){[IO.File]::Replace($temp,$scrollStatusPath,$null)}
-        else{[IO.File]::Move($temp,$scrollStatusPath)}
-    }catch{}finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
+        if([IO.File]::Exists($scrollStatusPath)){
+            # Windows PowerShell can coerce $null to an empty string when
+            # binding a string parameter. Explicit null means no backup.
+            [IO.File]::Replace($temp,$scrollStatusPath,[NullString]::Value)
+        }else{[IO.File]::Move($temp,$scrollStatusPath)}
+        $script:lastScrollDiagnostic=$key
+        $script:lastScrollWrite=$now
+    }catch{
+        # Independent, bounded error evidence; never log transcript text.
+        try{
+            $errorData=[ordered]@{worker_pid=$PID;exception=$_.Exception.GetType().FullName;
+                hresult=$_.Exception.HResult;updated_utc=$now.ToString('o')}
+            [IO.File]::WriteAllText(($scrollStatusPath+'.write-error.json'),
+                                    ($errorData | ConvertTo-Json -Compress))
+        }catch{}
+    }finally{
+        try{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}catch{}
+    }
 }
 if($ProbeOnly){
     $p=Invoke-FollowPass ([IntPtr]::Zero) -Inspect

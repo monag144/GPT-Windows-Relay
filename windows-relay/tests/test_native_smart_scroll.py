@@ -2,6 +2,7 @@
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -150,6 +151,49 @@ if((Get-AppendedTranscriptText ('old'+$anchor) ($anchor+' new')) -cne ' new'){th
                                 capture_output=True, text=True, timeout=25)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SCROLL_STATE_MACHINE=PASS", result.stdout)
+
+    @unittest.skipUnless(PS, "PowerShell required")
+    def test_status_replaces_existing_file_retries_and_heartbeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = r"""
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('__FOLLOW__',[ref]$tokens,[ref]$errors)
+if($errors.Count){throw ($errors | Out-String)}
+$node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-FollowDiagnostic'},$true)
+. ([scriptblock]::Create($node.Extent.Text))
+$scrollStatusPath=Join-Path '__TMP__' 'status.json'
+$OwnerPid=123
+$script:lastScrollDiagnostic=''
+$script:lastScrollWrite=[DateTime]::MinValue
+$script:scrollPassCount=0
+# Existing status from a previous worker.
+[IO.File]::WriteAllText($scrollStatusPath,'{"action":"NO_FOREGROUND_CHAT"}')
+$p=@{action='IDLE';generation=0;bottom=1;active=$false}
+Write-FollowDiagnostic $p
+$a=Get-Content -LiteralPath $scrollStatusPath -Raw | ConvertFrom-Json
+if($a.action -ne 'IDLE' -or $a.worker_pid -ne $PID -or $a.owner_pid -ne 123){throw 'existing status not replaced'}
+$script:lastScrollWrite=[DateTime]::UtcNow.AddSeconds(-6)
+Write-FollowDiagnostic $p
+$b=Get-Content -LiteralPath $scrollStatusPath -Raw | ConvertFrom-Json
+if($b.pass_count -le $a.pass_count){throw 'steady-state heartbeat did not advance'}
+# Cause a temporary publication failure without modifying a real relay.
+$held=[IO.File]::Open($scrollStatusPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+try{
+    $p.action='BOTTOM_BUTTON'
+    Write-FollowDiagnostic $p
+    if($script:lastScrollDiagnostic -match '^BOTTOM_BUTTON:'){throw 'failed write cached as successful'}
+}finally{$held.Dispose()}
+Write-FollowDiagnostic $p
+$c=Get-Content -LiteralPath $scrollStatusPath -Raw | ConvertFrom-Json
+if($c.action -ne 'BOTTOM_BUTTON'){throw 'publication did not recover'}
+'SCROLL_STATUS_PUBLICATION=PASS'
+""".replace("__FOLLOW__", str(FOLLOW).replace("'", "''")).replace(
+                "__TMP__", str(tmp).replace("'", "''"))
+            result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],
+                                    capture_output=True, text=True, timeout=25)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("SCROLL_STATUS_PUBLICATION=PASS", result.stdout)
 
     @unittest.skipUnless(PS, "PowerShell required")
     def test_powershell_parser(self):
