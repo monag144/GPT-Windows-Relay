@@ -193,6 +193,7 @@ def native_snapshot():
         stage=str(report.get('last_delivery_stage') or '')
         waiting_reasons={
             'SELECTED_WINDOW_NOT_FOREGROUND':'bring selected app forward',
+            'SELECTED_CHATGPT_NOT_FOREGROUND':'bring ChatGPT forward',
             'SELECTED_WINDOW_EXPIRED':'select output again',
             'SELECTED_FIELD_EXPIRED':'select field again',
             'SELECTED_FIELD_FOCUS_FAILED':'selected field focus failed',
@@ -1003,7 +1004,8 @@ def run_ui():
             seconds=max(0,int(output_capture["deadline"]-time.monotonic()+0.99))
             return f"Click output field ({seconds}s)" if seconds else "Verifying selected field…"
         if policy.get("mode")=="selected":
-            return "Output: "+str(policy.get("app","selected"))[:20]+" • selected"
+            app=str(policy.get("app","selected"))[:20]
+            return "Output: "+app+(" • live composer" if app.lower()=="chatgpt" else " • selected")
         if policy.get("mode")!="auto":
             return "Output: select again / AUTO"
         return "Output: foreground auto-detect"
@@ -1230,7 +1232,8 @@ def run_ui():
                 if manual_read["reason"]:
                     read_notice+=" ("+str(manual_read["reason"])+")"
                 snap['exact']+='\n'+read_notice
-                if snap['title']=='READY':
+                # Ingress duplicate suppression is not an egress failure.
+                if snap['title']=='READY' and not snap.get('outbound_unresolved_count'):
                     snap['phase']=read_notice[:80]
             owner_lock_btn.configure(text='OWNER LOCK: N/A',state='disabled',bg='#3c4043')
             gear_btn.configure(state='normal')

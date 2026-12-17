@@ -198,6 +198,11 @@ function Test-SelectedOutput($target){
     if($script:outputPolicy.mode -ne 'selected'){return $false}
     $actual=Get-OutputIdentity $target
     $wanted=$script:outputPolicy
+    # ChatGPT recreates its HWND and UIA editor across updates and navigation.
+    # Explicit ChatGPT selection means the live foreground app's composer.
+    if([string]$wanted.app -ieq 'ChatGPT'){
+        return (-not $target.native -and [string]$actual.app -ieq 'ChatGPT')
+    }
     return ($actual.hwnd -eq $wanted.hwnd -and $actual.pid -eq $wanted.pid -and
         $actual.started -ceq [string]$wanted.started -and $actual.field -ceq [string]$wanted.field)
 }
@@ -244,8 +249,58 @@ function Resolve-FocusedNativeOutput($window,[IntPtr]$hwnd,$proc,[switch]$AllowU
              nativeHwnd=$child;runtimeId='native';hasValue=$false;hasText=$false}
 }
 
+function Get-LiveSelectedChatComposer {
+    $hwnd=[CourierForegroundInput]::GetForegroundWindow()
+    if($hwnd -eq [IntPtr]::Zero){
+        $script:targetProbe='SELECTED_CHATGPT_NOT_FOREGROUND'
+        return $null
+    }
+    $window=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if($null -eq $window){return $null}
+    $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
+    if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT'){
+        $script:targetProbe='SELECTED_CHATGPT_NOT_FOREGROUND'
+        return $null
+    }
+    $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                           [System.Windows.Automation.Condition]::TrueCondition)
+    $named=@()
+    $all=@()
+    foreach($node in $nodes){
+        try{
+            if(-not (Test-EligibleEditor $window $node)){continue}
+            $all+= $node
+            if([string]$node.Current.Name -match '(?i)ask chatgpt|ask anything|message|prompt|compose|write.*message'){
+                $named+= $node
+            }
+        }catch{}
+    }
+    if($named.Count -eq 1){$editor=$named[0]}
+    elseif($all.Count -eq 1){$editor=$all[0]}
+    else{
+        $script:targetProbe=if($all.Count -eq 0){'NO_WRITABLE_EDITOR'}else{'MULTIPLE_WRITABLE_EDITORS'}
+        return $null
+    }
+    if(-not $editor.Current.HasKeyboardFocus){
+        if(-not (Focus-CandidateEditor $window $editor $hwnd)){
+            $script:targetProbe='EDITOR_FOCUS_NOT_VERIFIED'
+            return $null
+        }
+        $script:autoFocused=$true
+    }
+    $target=Get-ForegroundEditable -FocusedOnly
+    if($null -eq $target -or -not (Test-SelectedOutput $target)){
+        $script:targetProbe='SELECTED_FIELD_FOCUS_FAILED'
+        return $null
+    }
+    return $target
+}
+
 function Get-SelectedOutputEditable {
     $wanted=$script:outputPolicy
+    if([string]$wanted.app -ieq 'ChatGPT'){
+        return (Get-LiveSelectedChatComposer)
+    }
     $hwnd=[CourierForegroundInput]::GetForegroundWindow()
     # Never activate a background app or substitute a different field.
     if($hwnd -eq [IntPtr]::Zero -or $hwnd.ToInt64() -ne [long]$wanted.hwnd){

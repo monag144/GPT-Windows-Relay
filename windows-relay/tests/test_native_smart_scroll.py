@@ -21,6 +21,7 @@ class NativeSmartScrollTests(unittest.TestCase):
     def test_foreground_and_stop_policy_checked_before_ui_actions(self):
         self.assertIn("ProcessName -ine 'ChatGPT'", SOURCE)
         self.assertIn("$cfg.auto_read -ne $false", SOURCE)
+        self.assertIn("$runtime.phase -eq 'DELIVERING'", SOURCE)
         self.assertIn("(Test-SameForeground $chat)", SOURCE)
         self.assertIn("$controls.bottom.Count -eq 1", SOURCE)
         self.assertIn("$eligible.Count -eq 1", SOURCE)

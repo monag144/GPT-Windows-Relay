@@ -17,6 +17,7 @@ public static class CourierScrollNative {
 }
 '@
 $configPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\desktop-control.json'
+$statusPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\runtime-status.json'
 $relayRoot=Split-Path -Parent $PSScriptRoot
 function Test-FollowAllowed {
     try {
@@ -24,6 +25,11 @@ function Test-FollowAllowed {
             if(Test-Path -LiteralPath (Join-Path $relayRoot $flag)){return $false}
         }
         $cfg=Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        # Do not compete with the sender for composer focus mid-input.
+        if(Test-Path -LiteralPath $statusPath){
+            $runtime=Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if($runtime.phase -eq 'DELIVERING'){return $false}
+        }
         return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false)
     }catch{return $false}
 }

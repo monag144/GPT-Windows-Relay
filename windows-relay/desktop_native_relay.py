@@ -498,6 +498,12 @@ def reconcile_force_read_requests(state: wr.State) -> int:
                         outcome = ("DUPLICATE_SUPPRESSED" if
                                    prior.get("payload_hash") == action.hash
                                    else "ID_COLLISION")
+                        if outcome == "DUPLICATE_SUPPRESSED":
+                            delivery = state.outbound_lookup(action.id) or {}
+                            phase = delivery.get("phase")
+                            if phase in {"READY", "SEND_PENDING", "PRE_SUBMIT_FAILED",
+                                         "SUBMIT_UNCERTAIN", "SUBMITTED", "TEXT_INSERTED", "ABORTED"}:
+                                reason = "RESULT_" + phase
                     else:
                         # No second executor or replay path. The normal durable
                         # journal reserves the action before its first execution.
@@ -774,6 +780,8 @@ def deliver(state: wr.State, aid: str):
             # No editor was touched; return the saved result to READY without
             # counting a delivery attempt or creating a hold.
             state.defer_outbound_delivery(aid)
+            state.record_outbound_sender_diagnostic(aid, stage, "")
+            note("NATIVE_DELIVERY_DEFERRED_STAGE=" + stage, "ID=" + aid)
             status_update(phase="AWAITING_TEXT_FIELD", last_action=aid,
                           last_result="READY", last_delivery_stage=stage,
                           last_delivery_error=None)
@@ -881,9 +889,10 @@ def recover_submit_only(state: wr.State, aid: str):
         state.record_outbound_sender_diagnostic(
             aid, stage, "" if submitted else "SUBMIT_ONLY_UNCONFIRMED")
     if no_target:
+        state.record_outbound_sender_diagnostic(aid, stage, "")
         status_update(phase="AWAITING_TEXT_FIELD", last_action=aid,
                       last_result=previous, delivery_blocked=False,
-                      last_delivery_stage="SUBMIT_ONLY_NO_VERIFIED_DRAFT",
+                      last_delivery_stage=stage,
                       last_delivery_error=None)
         note("NATIVE_SUBMIT_ONLY_WAITING_FOR_OWN_DRAFT=" + aid)
         return
