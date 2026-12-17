@@ -1,0 +1,134 @@
+PAYCOM OPERATION 037 — AUTHORIZATION AND EXECUTION REVIEW
+Date: December 16, 2026 (PST; execution receipts dated December 17 UTC)
+Authority: The Director
+System: GPT Windows Relay
+Classification: Operational training and agent performance improvement
+Mission result: SUCCESS — scheduled entries and technical reconciliation complete
+Publication: Public-safe adaptation of the Director-supplied engineering addendum.
+
+1. MISSION OBJECTIVE
+Complete the outstanding timecard entries in accordance with the management-issued
+schedule and the Director's authorization. Preserve correct existing entries,
+avoid duplicate submissions, verify persisted punches and read the final aggregate.
+
+2. OPERATIONAL DISCREPANCY
+The agent completed the first three scheduled workdays, but initially deferred
+the two future shifts. The employer payroll notice established an early approval
+deadline and a correction procedure; it did not explicitly address advance entry.
+The Director subsequently clarified that scheduled advance entry was an authorized
+employer procedure. The agent accepted that clarification and resumed execution.
+
+The initial distinction between scheduled and completed work was reasonable.
+Absence of explicit advance-entry language in the notice was not proof of a
+prohibition. Equally, an early approval deadline alone did not prove permission
+to enter future attendance. The Director's clarification was operator-supplied
+authorization, not independently corroborated employer policy or attendance.
+
+3. DIRECTOR'S DIRECTIVES (PUBLIC-SAFE PARAPHRASE)
+Complete the full outstanding schedule rather than only the previously completed
+rows. Use Windows Relay autonomously; adapt to application changes, temporary UI
+failures and partial success. Reconcile persisted state before retrying.
+Do not introduce redundant approval gates or unnecessary operator intervention.
+Continue until the entire authorized mission is completed or a genuine blocker
+prevents progress. The Director clarified the intended advance-entry procedure
+and instructed the agent to complete both remaining scheduled rows.
+
+4. CORRECTIVE EXECUTION
+Operation: PAYCOM-20261216-037
+Session: katana.native
+Platform: Windows
+Shell: PowerShell
+Execution duration: 22.306 seconds
+Exit code: 0
+Execution status: OK
+
+The agent located the authenticated timecard, checked the remaining target rows,
+submitted and verified the full-day Day and Lunch pairs, submitted and verified
+the half-day Day pair, independently read the displayed aggregate, and restored
+ChatGPT focus. Existing correct punches were preserved. No duplicate punches
+were observed. The displayed daily and aggregate values matched the intended
+schedule-based entries.
+
+Public-safe retained execution markers:
+ALL_REMAINING_SCHEDULED_PAIRS_VERIFIED
+CHATGPT_RESTORED: True
+
+Exact dates and times of individual punches, paid-hour figures, weekly and
+pay-period totals, and numeric receipt markers are deliberately omitted.
+No pay-period approval was performed.
+
+5. AGENT PERFORMANCE ASSESSMENT
+Successful behavior:
+- Autonomous navigation and recovery from authentication and transient UI failures.
+- Accessibility-based control discovery and adaptation to actual application state.
+- Reconciliation after ambiguous submissions and avoidance of duplicate punches.
+- Verification of persisted entries and independent aggregate readback.
+- Chronological documentation preserving unsuccessful as well as successful attempts.
+
+Improvement areas:
+- Maintain the complete original mission scope and track remaining objectives.
+- Distinguish genuine authorization or factual uncertainty from a resolvable
+  procedural question; do not repeatedly seek authorization already established.
+- Do not infer prohibition solely from silence in a retrieved document.
+- After relevant uncertainty is resolved, proceed efficiently within the
+  authorized procedure rather than creating unnecessary additional gates.
+- Never equate a successful command exit code with successful UI effects or
+  full mission completion.
+
+6. STANDING OPERATIONAL DOCTRINE
+Retrieve the management-issued schedule and reconcile it with the current
+timecard. Identify the assigned shifts and apply the established Day and Lunch
+pair configuration for permissible entries. Honor the Director's clarified
+advance-entry procedure where applicable, distinguishing scheduled advance
+entries from independently verified attendance. If actual hours differ, use the
+employer's correction procedure. Do not misrepresent scheduled hours as proof
+of attendance or assume this case authorizes advance entry for other employers.
+Preserve existing correct entries; resolve technical failures autonomously;
+verify persistence and the final aggregate; record all operations and genuine
+exceptions. Avoid repeated requests for the same established authorization.
+
+7. DIRECTOR'S OPERATIONAL PRINCIPLE
+The agent should reduce the Director's workload rather than transfer avoidable
+procedural work back to the operator. Exercise proportionate judgment, adapt
+to evidence, retain necessary controls, and complete authorized work efficiently.
+
+8. FINAL MISSION ACCOUNTING
+Numbered relay operations: 37.
+Punch pairs successfully recorded and verified: 8.
+Schedule-based entry reconciliation: PASS.
+Duplicate prevention: PASS (none observed).
+Relay functionality: PASS.
+Final displayed aggregate independently reread: PASS.
+Operational documentation: PASS.
+Outstanding technical blockers for this mission: NONE REPORTED.
+Advance-entry authority: stated by the Director.
+Future attendance: not independently verified.
+Pay-period approval: not performed.
+
+9. TRAINING DESIGNATION AND SOURCE PROVENANCE
+The Director designates this addendum as additional training/reference material
+for autonomous and adaptive relay operations. The case illustrates mission
+persistence, UI adaptation, proportionate authorization handling, partial-success
+reconciliation, and evidence-based completion.
+
+Source: Director-supplied Operation 037 engineering addendum, December 16, 2026.
+Corroborating repository record:
+docs/operations/2026-12-16-paycom-relay-execution-log.txt
+Final execution-log commit cited in the supplied addendum:
+43552971d30243f2e180eb157bd3ec239ce594b4
+
+The repository's chronological log independently contains an Operation 037
+entry reporting the same duration, successful status, three remaining pairs,
+verified aggregates, and restored ChatGPT focus. This review does not independently
+inspect the live payroll system, original employer authorization, or raw receipts.
+The earlier OPEN mission status is historical; Operation 037 completed the
+schedule-based entry and verification scope. This does not establish future
+attendance or signify employee/manager approval.
+
+Public-safe redactions: exact payroll figures, individual punch times, private
+identifiers and authentication details. Original chronological log preserved.
+Training/reference designation only; no model training or automated ingestion
+performed.
+
+MISSION STATUS: COMPLETE — authorized schedule-based entry and technical verification.
+END OF ENGINEERING ADDENDUM
