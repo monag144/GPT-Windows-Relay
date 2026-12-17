@@ -402,6 +402,16 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertEqual(record["submit_only_attempt_count"], 0)
         self.assertEqual(record["last_send_only_deferral"], "NO_VERIFIED_OWN_CHAT_DRAFT")
 
+    def test_first_sender_failure_survives_later_foreground_deferral(self):
+        self.state.record_outbound_sender_diagnostic(self.aid,"CHAT_DRAFT_READ_MISMATCH","")
+        self.state.record_outbound_sender_diagnostic(self.aid,"SELECTED_CHATGPT_NOT_FOREGROUND","")
+        self.state.record_outbound_sender_diagnostic(self.aid,"SELECTED_CHATGPT_NOT_FOREGROUND","")
+        record=self.state.outbound_lookup(self.aid)
+        self.assertEqual(record["first_sender_stage"],"CHAT_DRAFT_READ_MISMATCH")
+        self.assertEqual(record["last_sender_stage"],"SELECTED_CHATGPT_NOT_FOREGROUND")
+        self.assertEqual([x["stage"] for x in record["sender_diagnostics"]],
+                         ["CHAT_DRAFT_READ_MISMATCH","SELECTED_CHATGPT_NOT_FOREGROUND"])
+
     def test_send_only_uncertain_is_not_retried_or_reexecuted(self):
         # The first Send may have succeeded even without a visible receipt.
         # Neither the background worker nor the direct helper may press again.

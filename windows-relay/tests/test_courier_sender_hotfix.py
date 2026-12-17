@@ -19,6 +19,20 @@ class SenderHotfixTests(unittest.TestCase):
         self.assertIn("continue", chat)
         self.assertIn("CHAT_SEND_PENDING", loop)
 
+    def test_one_complete_owned_frame_does_not_require_provider_consensus(self):
+        verify=SOURCE.split("function Test-ExactOwnDraft(",1)[1].split(
+            "function Test-ChatGPTSubmissionTarget(",1)[0]
+        self.assertIn("Get-CourierSubmissionState $expected $reads $NativeActionId $marker",verify)
+        self.assertIn("'MATCH','RECEIPT_BOUND_FRAME'",verify)
+        self.assertNotIn("Get-CourierDraftState $expected $reads",verify)
+
+    def test_recovery_prefers_native_invoke(self):
+        helper=SOURCE.split("function Invoke-ExistingDraftSubmit(",1)[1].split(
+            "function Recover-ExistingChatDraft(",1)[0]
+        self.assertIn("InvokePattern]::Pattern",helper)
+        self.assertLess(helper.index("$script:submitStarted=$true"),helper.index("$invoke.Invoke()"))
+        self.assertLess(helper.index("$invoke.Invoke()"),helper.index("::mouse_event([uint32]2"))
+
     def test_rich_chat_transport_flattened(self):
         self.assertIn("if($isChatComposer -or [string]", SOURCE)
         self.assertIn("$inputText=$inputText -replace '[\\r\\n]+',' '", SOURCE)
@@ -50,7 +64,7 @@ $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile(
     '__SENDER__',[ref]$tokens,[ref]$errors)
 if($errors.Count -ne 0){throw ($errors | Out-String)}
-foreach($name in @('Test-EmptyOrPlaceholder','ConvertTo-CourierFrameComparison','ConvertTo-CourierChatTransport','Get-CourierDraftState')){
+foreach($name in @('Test-EmptyOrPlaceholder','ConvertTo-CourierFrameComparison','ConvertTo-CourierChatTransport','Get-CourierDraftState','Get-CourierOwnedFrame','Get-CourierSubmissionState')){
     $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if($null -eq $node){throw ('Missing '+$name)}
     . ([scriptblock]::Create($node.Extent.Text))
@@ -80,6 +94,19 @@ $body=$transport.Substring('[GPT_WINDOWS_RESULT]'.Length)
 $body=$body.Substring(0,$body.LastIndexOf('[/GPT_WINDOWS_RESULT]'))
 $parsed=$body | ConvertFrom-Json
 if($parsed.stdout -cne ('a  b '+[char]0x00e9+' '+[char]0x00a0)){throw 'transport changed payload'}
+$nonce='NATIVE-RECEIPT-0123456789abcdef0123456789abcdef'
+$long='[GPT_WINDOWS_RESULT] {"version":1,"platform":"windows","action":"EXEC","id":"long","stdout":"'+('a b ' * 3000)+'","native_delivery_receipt":"'+$nonce+'"} [/GPT_WINDOWS_RESULT]'
+$longExpected=ConvertTo-CourierFrameComparison $long
+$longTransport=ConvertTo-CourierChatTransport $long
+$shortRead=$longTransport.Substring(0,4096)
+if((Get-CourierSubmissionState $longExpected @($shortRead,$longTransport) 'long' $nonce) -cne 'MATCH'){throw 'truncated peer vetoed valid long draft'}
+$representation=$longTransport.Replace('a\u0020b','a b')
+if((Get-CourierSubmissionState $longExpected @($shortRead,$representation) 'long' $nonce) -cne 'MATCH'){throw 'equivalent formatting blocked'}
+$different=$longTransport.Replace('a\u0020b','a\u0020c')
+if((Get-CourierSubmissionState $longExpected @($shortRead,$different) 'long' $nonce) -cne 'RECEIPT_BOUND_FRAME'){throw 'owned complete frame rejected'}
+foreach($bad in @($shortRead,('human '+$longTransport),$longTransport.Replace('"long"','"other"'),$longTransport.Replace($nonce,'NATIVE-RECEIPT-ffffffffffffffffffffffffffffffff'),$longTransport.Replace('[/GPT_WINDOWS_RESULT]',''))){
+    if((Get-CourierSubmissionState $longExpected @($bad) 'long' $nonce) -cne 'NO_OWN_COMPLETE_FRAME'){throw 'unowned or incomplete frame accepted'}
+}
 'EXACT_COMPARATOR=PASS'
 """.replace("__SENDER__", str(SENDER).replace("'", "''"))
         result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],

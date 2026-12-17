@@ -421,9 +421,22 @@ class State:
                 d=self.data.get('outbound_deliveries',{}).get(aid)
                 if not isinstance(d,dict):
                     raise RelayError('delivery missing for diagnostic')
+                observed=now()
+                # Preserve distinct transitions so a later foreground
+                # deferral cannot erase the actual first delivery failure.
+                history=d.setdefault('sender_diagnostics',[])
+                if not isinstance(history,list):
+                    history=[]
+                    d['sender_diagnostics']=history
+                if not history or (history[-1].get('stage'),history[-1].get('error'))!=(stage,error):
+                    history.append({'stage':stage,'error':error,'observed_at':observed})
+                    if len(history)>32:
+                        del history[:-32]
+                d.setdefault('first_sender_stage',stage)
+                d.setdefault('first_sender_error',error)
                 d['last_sender_stage']=stage
                 d['last_sender_error']=error
-                d['last_sender_observed_at']=now()
+                d['last_sender_observed_at']=observed
             self._mutate_and_save(mutate)
 
     def defer_outbound_delivery(self,aid:str):
