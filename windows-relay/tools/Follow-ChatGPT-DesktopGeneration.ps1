@@ -148,7 +148,10 @@ function Invoke-VerifiedBottom($chat,$controls){
                 $legacy.DoDefaultAction()
                 return 'BOTTOM_DEFAULT_ACTION'
             }
-        }catch{return 'BOTTOM_DEFAULT_ACTION_ERROR'}
+        }catch{
+            # Not all managed UIA versions expose LegacyIAccessiblePattern.
+            # Continue to the document fallback if that route is unavailable.
+        }
     }
     # Multiple semantic controls do not rule out a unique document scroll.
 
