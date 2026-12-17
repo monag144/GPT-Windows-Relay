@@ -13,7 +13,11 @@ PS = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 class NativeSmartScrollTests(unittest.TestCase):
     def test_generation_follows_until_final_pass(self):
-        self.assertIn("$active -or ($previousHwnd -eq $chat.hwnd", SOURCE)
+        self.assertIn("$active -or ($previousHwnd -eq $chat.hwnd)", SOURCE)
+        self.assertIn("$controls.bottom.Count -gt 0", SOURCE)
+        self.assertIn("Test-TranscriptActivity $chat", SOURCE)
+        self.assertIn("AddSeconds(8)", SOURCE)
+        self.assertIn("smart-scroll-status.json", SOURCE)
         self.assertIn("$previous=if($pass.active){$pass.hwnd}else{[IntPtr]::Zero}", SOURCE)
         self.assertIn("Start-Sleep -Milliseconds $IntervalMilliseconds", SOURCE)
         self.assertNotIn("WatchSeconds", SOURCE)
@@ -53,14 +57,19 @@ $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.Functio
 . ([scriptblock]::Create($node.Extent.Text))
 $script:window=[IntPtr]42
 $script:generating=1
+$script:arrow=1
+$script:changed=$false
+$script:lastTailHwnd=[IntPtr]42
+$script:followUntil=[DateTime]::MinValue
 $script:actions=0
 function Get-ForegroundChat {
     if($script:window -eq [IntPtr]::Zero){return $null}
     return @{hwnd=$script:window}
 }
 function Get-VisibleChatControls($chat){
-    return @{generation=@(1..$script:generating | Where-Object {$_ -gt 0 -and $_ -le $script:generating});bottom=@(1)}
+    return @{generation=@(1..$script:generating | Where-Object {$_ -gt 0 -and $_ -le $script:generating});bottom=@(1..$script:arrow | Where-Object {$_ -gt 0 -and $_ -le $script:arrow})}
 }
+function Test-TranscriptActivity($chat){return $script:changed}
 function Invoke-VerifiedBottom($chat,$controls){
     $script:actions++
     return 'BOTTOM_BUTTON'
@@ -74,14 +83,24 @@ $script:generating=0
 $p=Invoke-FollowPass $p.hwnd
 if($p.active -or $script:actions -ne 3){throw 'final pass missing'}
 $p=Invoke-FollowPass ([IntPtr]::Zero)
-if($script:actions -ne 3){throw 'idle chat scrolled'}
+if($script:actions -ne 4){throw 'visible bottom arrow was ignored without stop control'}
+$script:arrow=0
+$script:followUntil=[DateTime]::MinValue
+$p=Invoke-FollowPass ([IntPtr]::Zero)
+if($script:actions -ne 4){throw 'idle chat without arrow scrolled'}
+$script:changed=$true
+$p=Invoke-FollowPass ([IntPtr]::Zero)
+if($script:actions -ne 5){throw 'streaming text without controls was ignored'}
+$script:changed=$false
+$p=Invoke-FollowPass ([IntPtr]::Zero)
+if($script:actions -ne 6){throw 'tail settling window was not followed'}
 $script:window=[IntPtr]::Zero
 $p=Invoke-FollowPass ([IntPtr]42)
-if($script:actions -ne 3){throw 'background app scrolled'}
+if($script:actions -ne 6){throw 'background app scrolled'}
 $script:window=[IntPtr]42
 $script:generating=1
 $p=Invoke-FollowPass ([IntPtr]::Zero) -Inspect
-if($script:actions -ne 3 -or -not $p.active){throw 'probe was not read-only'}
+if($script:actions -ne 6 -or -not $p.active){throw 'probe was not read-only'}
 'SCROLL_STATE_MACHINE=PASS'
 """.replace("__FOLLOW__", str(FOLLOW).replace("'", "''"))
         result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],

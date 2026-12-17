@@ -19,6 +19,11 @@ public static class CourierScrollNative {
 $configPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\desktop-control.json'
 $statusPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\runtime-status.json'
 $relayRoot=Split-Path -Parent $PSScriptRoot
+$scrollStatusPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\smart-scroll-status.json'
+$script:lastTailFingerprint=''
+$script:lastTailHwnd=[IntPtr]::Zero
+$script:followUntil=[DateTime]::MinValue
+$script:lastScrollDiagnostic=''
 function Test-FollowAllowed {
     try {
         foreach($flag in @('.relay-paused','.relay-off','.relay-kill','.relay-kill-hud')){
@@ -46,10 +51,10 @@ function Test-SameForeground($chat){
     return ([CourierScrollNative]::GetForegroundWindow() -eq $chat.hwnd -and (Test-FollowAllowed))
 }
 function Get-VisibleChatControls($chat){
-    $condition=[System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Button)
-    $nodes=$chat.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    # WebView can expose the same control as a button, hyperlink or
+    # custom accessible element. Identify it by its semantic metadata.
+    $nodes=$chat.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                [System.Windows.Automation.Condition]::TrueCondition)
     $generation=@()
     $bottom=@()
     foreach($node in $nodes){
@@ -58,18 +63,65 @@ function Get-VisibleChatControls($chat){
             $name=([string]$node.Current.Name).Trim()
             $id=([string]$node.Current.AutomationId).Trim()
             $help=([string]$node.Current.HelpText).Trim()
-            if($name -match '^(?i:stop generating(?: response)?|stop response(?: generation)?|stop streaming|stop generation)$' -or
-               $id -match '^(?i:stop-button|stop-generating(?:-button)?|stop-streaming(?:-button)?)$' -or
+            $kind=[string]$node.Current.ControlType.ProgrammaticName
+            if($kind -notin @('ControlType.Button','ControlType.Hyperlink','ControlType.Custom')){continue}
+            $generationName='^(?i:stop(?: generating| generation| response| streaming| responding| thinking)(?: (?:response|generation))?)$'
+            $bottomName='^(?i:(?:scroll|jump|go) to (?:the )?(?:bottom(?: of (?:the )?(?:conversation|chat))?|end(?: of (?:the )?(?:conversation|chat))?|latest(?: (?:message|response))?|last message)|scroll down|back to bottom|jump down)$'
+            if($name -match $generationName -or $help -match $generationName -or
+               $id -match '(?i)(?:^|[-_])stop[-_](?:button|generating|streaming|response)(?:[-_]|$)' -or
                ($name -ieq 'Stop' -and $help -match '(?i)generat|stream|response')){
                 $generation+= $node
             }
-            if($name -match '^(?i:scroll to (?:the )?bottom(?: of (?:the )?conversation)?|jump to (?:the )?bottom|go to (?:the )?bottom|scroll to (?:the )?latest(?: message)?|jump to (?:the )?latest(?: message)?|scroll down)$' -or
-               $id -match '^(?i:scroll-to-bottom(?:-button)?|jump-to-bottom(?:-button)?|scroll-to-latest(?:-button)?)$'){
-                $bottom+= $node
+            if($name -match $bottomName -or $help -match $bottomName -or
+               $id -match '(?i)(?:^|[-_])(?:scroll|jump|go)[-_](?:to[-_])?(?:bottom|latest|end)(?:[-_]|$)'){
+                $bounds=$node.Current.BoundingRectangle
+                if($bounds.Width -ge 8 -and $bounds.Height -ge 8){$bottom+= $node}
             }
         }catch{}
     }
     return @{generation=$generation;bottom=$bottom}
+}
+function Get-TranscriptTailFingerprint($chat){
+    # Only a unique, visible read-only document can provide the streaming
+    # signal. Do not inspect or expose composer content; hash the tail locally.
+    $condition=[System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Document)
+    $docs=$chat.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    $ranges=@()
+    foreach($doc in $docs){
+        try{
+            if($doc.Current.IsOffscreen -or -not $doc.Current.IsEnabled){continue}
+            $pattern=$null
+            if(-not $doc.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$pattern)){continue}
+            $range=$pattern.DocumentRange
+            $readonly=$range.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+            if($readonly -is [bool] -and $readonly){$ranges+= $range}
+        }catch{}
+    }
+    if($ranges.Count -ne 1){return ''}
+    try{
+        $whole=$ranges[0]
+        $tail=$whole.Clone()
+        $start=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+        $end=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+        $tail.MoveEndpointByRange($start,$whole,$end)
+        [void]$tail.MoveEndpointByUnit($start,[System.Windows.Automation.Text.TextUnit]::Character,-2048)
+        $body=[string]$tail.GetText(-1)
+        $sha=[System.Security.Cryptography.SHA256]::Create()
+        try{return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)))}
+        finally{$sha.Dispose()}
+    }catch{return ''}
+}
+function Test-TranscriptActivity($chat){
+    $hash=Get-TranscriptTailFingerprint $chat
+    $changed=($script:lastTailHwnd -eq $chat.hwnd -and
+              -not [string]::IsNullOrEmpty($script:lastTailFingerprint) -and
+              -not [string]::IsNullOrEmpty($hash) -and
+              $hash -cne $script:lastTailFingerprint)
+    $script:lastTailHwnd=$chat.hwnd
+    $script:lastTailFingerprint=$hash
+    return $changed
 }
 function Invoke-VerifiedBottom($chat,$controls){
     if(-not (Test-SameForeground $chat)){return 'INACTIVE'}
@@ -83,9 +135,23 @@ function Invoke-VerifiedBottom($chat,$controls){
                 $invoke.Invoke()
                 return 'BOTTOM_BUTTON'
             }
-        }catch{}
+        }catch{
+            # An Invoke may already have been dispatched; let the next pass
+            # reacquire the control instead of calling another action now.
+            return 'BOTTOM_INVOKE_ERROR'
+        }
+        try{
+            $legacy=$null
+            if($node.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern,[ref]$legacy) -and
+               -not [string]::IsNullOrWhiteSpace([string]$legacy.Current.DefaultAction) -and
+               (Test-SameForeground $chat)){
+                $legacy.DoDefaultAction()
+                return 'BOTTOM_DEFAULT_ACTION'
+            }
+        }catch{return 'BOTTOM_DEFAULT_ACTION_ERROR'}
     }
-    if($controls.bottom.Count -gt 1){return 'AMBIGUOUS_BOTTOM'}
+    # Multiple semantic controls do not rule out a unique document scroll.
+
     # No blind End key or wheel. Only a uniquely identified read-only
     # transcript/document can receive a UIA scroll operation.
     $condition=[System.Windows.Automation.PropertyCondition]::new(
@@ -138,12 +204,36 @@ function Invoke-FollowPass($previousHwnd,[switch]$Inspect){
     $controls=Get-VisibleChatControls $chat
     $active=($controls.generation.Count -gt 0)
     $action='IDLE'
-    # Follow continuously while generating, then do one final pass for the
-    # tail rendered as the stop control disappears. Never follow idle chats.
-    if(-not $Inspect -and ($active -or ($previousHwnd -eq $chat.hwnd -and $controls.generation.Count -eq 0))){
-        $action=Invoke-VerifiedBottom $chat $controls
+    if(-not $Inspect){
+        if($script:lastTailHwnd -ne $chat.hwnd){$script:followUntil=[DateTime]::MinValue}
+        $changed=Test-TranscriptActivity $chat
+        # Native ChatGPT often exposes the down-arrow but no Stop control.
+        # The arrow itself is sufficient: keep following each time it
+        # reappears, including the final tail/code block after generation.
+        if($active -or $changed -or $controls.bottom.Count -gt 0){
+            $script:followUntil=[DateTime]::UtcNow.AddSeconds(8)
+        }
+        $follow=($active -or ($previousHwnd -eq $chat.hwnd) -or
+                 $controls.bottom.Count -gt 0 -or
+                 [DateTime]::UtcNow -lt $script:followUntil)
+        if($follow){$action=Invoke-VerifiedBottom $chat $controls}
     }
     return @{active=$active;hwnd=$chat.hwnd;action=$action;generation=$controls.generation.Count;bottom=$controls.bottom.Count}
+}
+function Write-FollowDiagnostic($pass){
+    # Bounded status only, no transcript or accessibility text. Replace
+    # atomically so the live probe can distinguish activity from no-op.
+    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom)
+    if($key -ceq $script:lastScrollDiagnostic){return}
+    $script:lastScrollDiagnostic=$key
+    $temp=$scrollStatusPath+'.'+$PID+'.tmp'
+    try{
+        $data=[ordered]@{action=$pass.action;generation=$pass.generation;bottom=$pass.bottom;
+                       active=$pass.active;updated_utc=[DateTime]::UtcNow.ToString('o')}
+        [IO.File]::WriteAllText($temp,($data | ConvertTo-Json -Compress))
+        if([IO.File]::Exists($scrollStatusPath)){[IO.File]::Replace($temp,$scrollStatusPath,$null)}
+        else{[IO.File]::Move($temp,$scrollStatusPath)}
+    }catch{}finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
 if($ProbeOnly){
     $p=Invoke-FollowPass ([IntPtr]::Zero) -Inspect
@@ -161,11 +251,23 @@ while(-not $owner.HasExited){
         if($cfg.off -eq $true){break}
         if(Test-FollowAllowed){
             $pass=Invoke-FollowPass $previous
+            Write-FollowDiagnostic $pass
             $previous=if($pass.active){$pass.hwnd}else{[IntPtr]::Zero}
-        }else{$previous=[IntPtr]::Zero}
+            if($pass.hwnd -eq [IntPtr]::Zero){
+                $script:lastTailHwnd=[IntPtr]::Zero
+                $script:lastTailFingerprint=''
+                $script:followUntil=[DateTime]::MinValue
+            }
+        }else{
+            # Pause during sender activity, but resume if the arrow is
+            # visible or generation resumes on the next foreground pass.
+            $previous=[IntPtr]::Zero
+            Write-FollowDiagnostic @{action='PAUSED_BY_POLICY';generation=0;bottom=0;active=$false}
+        }
     }catch{
         # Provider churn is transient. Do not steal focus or stop the runner.
         $previous=[IntPtr]::Zero
+        Write-FollowDiagnostic @{action=('ERROR_'+$_.Exception.GetType().Name);generation=0;bottom=0;active=$false}
     }
     Start-Sleep -Milliseconds $IntervalMilliseconds
 }
