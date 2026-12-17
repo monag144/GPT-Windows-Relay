@@ -676,12 +676,12 @@ function ConvertTo-CourierFrameComparison([string]$frame){
 }
 
 function ConvertTo-CourierChatTransport([string]$frame){
-    # The persisted outbox and receipt are unchanged. Type compact ASCII
-    # JSON to avoid rich-editor whitespace shaping, then verify ALL tokens.
+    # Preserve the original wire's literal spaces and Unicode. JSON's
+    # embedded line breaks are already escaped; only flatten physical lines.
+    # The canonical comparator is for comparison, not transport encoding.
     $comparison=ConvertTo-CourierFrameComparison $frame
     if([string]::IsNullOrEmpty($comparison)){throw 'CHAT_FRAME_COMPARISON_INVALID'}
-    $compact=$comparison.Replace([string][char]31,'')
-    $transport='[GPT_WINDOWS_RESULT] '+$compact+' [/GPT_WINDOWS_RESULT]'
+    $transport=$frame.Trim() -replace '[\r\n]+',' '
     if((ConvertTo-CourierFrameComparison $transport) -cne $comparison){
         throw 'CHAT_FRAME_TRANSPORT_CHANGED'
     }
@@ -701,6 +701,72 @@ function Get-CourierDraftState([string]$expected,[string[]]$reads){
     if($matching -gt 0){return 'CONFLICT'}
     if($conflicting -gt 0){return 'MISMATCH'}
     return 'NO_READ'
+}
+
+function Get-CourierSourceEvidence($target,[string]$actionId,[string]$marker){
+    # Reuse the action-frame grammar used by the native scanner. A window
+    # title, visible app or keyboard focus alone does not identify a chat.
+    # The currently accessible conversation must contain this exact ID
+    # inside a valid action frame, outside the writable composer.
+    $pattern='(?m)^[ \t]*\[GPT_WINDOWS_ACTION\][ \t]*\r?\n(?<body>[\s\S]*?)\r?\n[ \t]*\[/GPT_WINDOWS_ACTION\][ \t]*(?=\r?$)'
+    $nodes=$target.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                  [System.Windows.Automation.Condition]::TrueCondition)
+    $foundSource=$false
+    $foundReceipt=$false
+    foreach($node in $nodes){
+        try{
+            if($node.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document -or
+               ($node.GetRuntimeId() -join ',') -ceq $target.runtimeId){continue}
+            $p=$null
+            if(-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$p)){continue}
+            $range=$p.DocumentRange
+            $text=[string]$range.GetText(-1)
+            if($text.Contains($marker) -or $null -ne $range.FindText($marker,$false,$false)){
+                $foundReceipt=$true
+            }
+            if(-not $text.Contains($actionId)){continue}
+            foreach($match in [regex]::Matches($text,$pattern)){
+                if($match.Length -gt 65000){continue}
+                try{
+                    $action=$match.Groups['body'].Value | ConvertFrom-Json -ErrorAction Stop
+                    if($action.version -eq 1 -and $action.platform -ceq 'windows' -and
+                       $action.action -ceq 'EXEC' -and $action.id -ceq $actionId){
+                        $foundSource=$true
+                        break
+                    }
+                }catch{}
+            }
+        }catch{}
+    }
+    if($foundReceipt){return 'RECEIPT_PRESENT'}
+    if($foundSource){return 'SOURCE_PRESENT'}
+    return 'SOURCE_NOT_FOUND'
+}
+
+function Test-CourierEmptyChat($target){
+    if($target.background -or -not (Test-ChatGPTSubmissionTarget $target)){return $false}
+    try{
+        Assert-CurrentTarget $target
+        if($null -ne (Find-SendButton $target)){return $false}
+        $v=$null
+        $t=$null
+        $observed=$false
+        if($target.editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$v)){
+            $observed=$true
+            if(-not (Test-EmptyOrPlaceholder ([string]$v.Current.Value))){return $false}
+        }
+        if($target.editor.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){
+            $observed=$true
+            if(-not (Test-EmptyOrPlaceholder ([string]$t.DocumentRange.GetText(-1)))){return $false}
+        }
+        return $observed
+    }catch{return $false}
+}
+
+function Add-CourierReadError($record){
+    # Metadata only: exception messages can contain arbitrary UI text.
+    $e=$record.Exception
+    $script:exactDraftError=($e.GetType().Name+'_'+('{0:X8}' -f $e.HResult)) -replace '[^A-Za-z0-9_]','_'
 }
 
 function Get-CourierOwnedFrame([string]$body,[string]$actionId,[string]$marker){
@@ -771,6 +837,7 @@ function Read-CourierTextRangeInChunks($range){
 
 function Test-ExactOwnDraft($target,[string]$marker){
     $script:exactDraftState='READ_UNAVAILABLE'
+    $script:exactDraftError=''
     try{
         Assert-CurrentTarget $target
         if(-not $script:wire.Contains($marker)){return $false}
@@ -787,13 +854,13 @@ function Test-ExactOwnDraft($target,[string]$marker){
                -not $v.Current.IsReadOnly){
                 $reads+=([string]$v.Current.Value)
             }
-        }catch{}
+        }catch{Add-CourierReadError $_}
         try{
             if($target.editor.TryGetCurrentPattern(
                [System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){
                 $reads+=([string]$t.DocumentRange.GetText(-1))
             }
-        }catch{}
+        }catch{Add-CourierReadError $_}
         Assert-CurrentTarget $target
         $script:exactDraftState=Get-CourierSubmissionState $expected $reads $NativeActionId $marker
         if($script:exactDraftState -eq 'NO_OWN_COMPLETE_FRAME' -and $null -ne $t){
@@ -806,11 +873,11 @@ function Test-ExactOwnDraft($target,[string]$marker){
                 if($null -ne $full){
                     $script:exactDraftState=Get-CourierSubmissionState $expected @($full) $NativeActionId $marker
                 }
-            }catch{}
+            }catch{Add-CourierReadError $_}
         }
         Assert-CurrentTarget $target
         return ($script:exactDraftState -in @('MATCH','RECEIPT_BOUND_FRAME'))
-    }catch{return $false}
+    }catch{Add-CourierReadError $_;return $false}
 }
 
 function Test-ChatGPTSubmissionTarget($target){
@@ -1008,7 +1075,24 @@ function Recover-ExistingChatDraft($target,[string]$marker){
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_DRAFT_DISAPPEARED_UNCONFIRMED'
                 Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
             }else{
+                # Missing draft is not permission to retype into a different
+                # chat. Only the original action's conversation and an empty
+                # composer can return the saved result to the normal outbox.
+                if(Test-CourierEmptyChat $target){
+                    $source=Get-CourierSourceEvidence $target $NativeActionId $marker
+                    if($source -eq 'SOURCE_PRESENT'){
+                        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RESTORE_READY'
+                        Write-Output 'RESULT=CHAT_DRAFT_RESTORE_READY'
+                        return
+                    }
+                    if($source -eq 'RECEIPT_PRESENT'){
+                        Write-Output 'SENDER_STAGE=SUBMIT_ONLY_RECEIPT_PRESENT_UNCONFIRMED'
+                        Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+                        return
+                    }
+                }
                 Write-Output 'SENDER_STAGE=SUBMIT_ONLY_NO_OWN_DRAFT'
+                if($script:exactDraftError){Write-Output ('UIA_DRAFT_READ_ERROR='+$script:exactDraftError)}
                 Write-Output 'RESULT=FOREGROUND_NO_TARGET'
             }
         }else{
@@ -1269,6 +1353,22 @@ try{
         Write-Output 'RESULT=FOREGROUND_NO_TARGET'
         exit 0
     }
+    # Native ChatGPT results belong to the originating action's chat.
+    # Ordinary explicitly selected output editors retain text-only routing.
+    $freshChatInput=Test-ChatGPTSubmissionTarget $target
+    if($freshChatInput){
+        $source=Get-CourierSourceEvidence $target $NativeActionId $NativeReceiptMarker
+        if($source -eq 'RECEIPT_PRESENT'){
+            Write-Output 'SENDER_STAGE=CHAT_TRANSCRIPT_ALREADY_HAS_RECEIPT'
+            Write-Output 'RESULT=HEARTBEAT_DELIVERY_UNCERTAIN_DO_NOT_RESEND'
+            exit 5
+        }
+        if($source -ne 'SOURCE_PRESENT'){
+            Write-Output 'SENDER_STAGE=CHAT_SOURCE_ACTION_NOT_VISIBLE'
+            Write-Output 'RESULT=FOREGROUND_NO_TARGET'
+            exit 0
+        }
+    }
     $requiredSize=if([IntPtr]::Size -eq 8){40}else{28}
     if([CourierForegroundInput]::InputSize() -ne $requiredSize){
         throw 'FOREGROUND_INPUT_STRUCT_SIZE_INVALID'
@@ -1301,6 +1401,19 @@ try{
         Start-Sleep -Milliseconds 150
         try{
             if($isChatComposer){
+                if($freshChatInput){
+                    # Fresh transaction: empty composer, exact source chat,
+                    # complete input-event count, same editor and Send now
+                    # enabled. Do not veto this with stale accessibility text.
+                    Assert-CurrentTarget $target
+                    $send=Find-SendButton $target
+                    if($allowSubmit -and $null -eq $sendBefore -and $null -ne $send){
+                        $matched=$true
+                        Write-Output 'SENDER_STAGE=EDITOR_SEND_ENABLEMENT_VERIFIED'
+                        break
+                    }
+                    continue
+                }
                 if(Test-ExactOwnDraft $target $NativeReceiptMarker){
                     $matched=$true
                     Write-Output 'SENDER_STAGE=EDITOR_TEXT_MARKER_VERIFIED'
@@ -1333,8 +1446,8 @@ try{
         }catch{}
     }
     if(-not $matched){
-        if($isChatComposer -and ((Test-EditorContainsMarker $target $NativeReceiptMarker) -or
-                                  ($null -ne (Find-SendButton $target)))){
+        if($freshChatInput -or ($isChatComposer -and ((Test-EditorContainsMarker $target $NativeReceiptMarker) -or
+                                  ($null -ne (Find-SendButton $target))))){
             Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
             Write-Output ('SENDER_STAGE=CHAT_DRAFT_READ_'+$script:exactDraftState)
             Write-Output 'RESULT=CHAT_SEND_PENDING'
@@ -1359,7 +1472,7 @@ try{
     Assert-CurrentTarget $target
     # A Send is allowed only for the one complete saved message.  ChatGPT
     # must never receive a partial frame or an Enter keystroke as fallback.
-    if($isChatComposer){
+    if($isChatComposer -and -not $freshChatInput){
         if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
             Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
             Write-Output 'RESULT=CHAT_SEND_PENDING'
@@ -1380,7 +1493,7 @@ try{
        $send.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$directInvoke)){
         Assert-RunnerAllowed
         Assert-CurrentTarget $target
-        if(-not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+        if(-not $freshChatInput -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
             Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
             Write-Output 'RESULT=CHAT_SEND_PENDING'
             exit 0
@@ -1409,7 +1522,7 @@ try{
         }
         Assert-RunnerAllowed
         Assert-CurrentTarget $target
-        if($isChatComposer -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
+        if($isChatComposer -and -not $freshChatInput -and -not (Test-ExactOwnDraft $target $NativeReceiptMarker)){
             Write-Output 'SENDER_STAGE=CHAT_DRAFT_WAITING_FOR_EXACT_FRAME'
             Write-Output 'RESULT=CHAT_SEND_PENDING'
             exit 0

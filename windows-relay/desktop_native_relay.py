@@ -808,7 +808,7 @@ def deliver(state: wr.State, aid: str):
             if line.startswith(("RESULT=", "HEARTBEAT_ERROR=", "DELIVERY=",
                                 "SENDER_STAGE=", "OWN_UNSENT_DRAFT=",
                                 "UIA_SEND_READY_DRAFT_MATCH=",
-                                "UIA_SEND_READY_READ_FAILURES=")):
+                                "UIA_SEND_READY_READ_FAILURES=", "UIA_DRAFT_READ_ERROR=")):
                 note("NATIVE_DELIVERY_" + line[:200])
     except (OSError, subprocess.TimeoutExpired) as exc:
         error_code = type(exc).__name__
@@ -877,14 +877,28 @@ def recover_submit_only(state: wr.State, aid: str):
                 part = line.partition("=")[2]
                 if re.fullmatch(r"[A-Z0-9_]{1,60}", part):
                     stage = part
+        for line in output.splitlines():
+            if line.startswith(("SENDER_STAGE=", "UIA_DRAFT_READ_ERROR=", "RESULT=")):
+                note("NATIVE_SUBMIT_ONLY_" + line[:200], "ID=" + aid)
         note("NATIVE_SUBMIT_ONLY_SENDER_STAGE=" + stage, "ID=" + aid)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         stage = "SUBMIT_ONLY_" + type(exc).__name__.upper()
         note("NATIVE_SUBMIT_ONLY_EXCEPTION=" + type(exc).__name__)
     submitted = code == 0 and "RESULT=HEARTBEAT_SUBMITTED" in output
     no_target = code == 0 and "RESULT=FOREGROUND_NO_TARGET" in output
+    restore_ready = (code == 0 and stage == "SUBMIT_ONLY_RESTORE_READY"
+                     and "RESULT=CHAT_DRAFT_RESTORE_READY" in output
+                     and "SENDER_STAGE=SUBMIT_ONLY_CLICK_BEGIN" not in output)
     phase = "SUBMITTED" if submitted else "SUBMIT_UNCERTAIN"
-    state.finish_submit_only_retry(aid, phase, no_target=no_target, stage=stage)
+    state.finish_submit_only_retry(aid, phase, no_target=no_target, stage=stage,
+                                  restore_ready=restore_ready)
+    if restore_ready:
+        state.record_outbound_sender_diagnostic(aid, stage, "")
+        status_update(phase="AWAITING_TEXT_FIELD", last_action=aid,
+                      last_result="READY", delivery_blocked=False,
+                      last_delivery_stage=stage, last_delivery_error=None)
+        note("NATIVE_SAVED_RESULT_RESTORE_READY=" + aid)
+        return
     if not no_target:
         state.record_outbound_sender_diagnostic(
             aid, stage, "" if submitted else "SUBMIT_ONLY_UNCONFIRMED")

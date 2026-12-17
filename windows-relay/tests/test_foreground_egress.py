@@ -470,6 +470,22 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertLess(NATIVE.index("state.list_claimable_submit_retries()"),
                         NATIVE.index("for aid in state.list_claimable_outbound_ids():"))
 
+    def test_missing_draft_returns_saved_result_to_ready_without_exec(self):
+        d=self.state.data["outbound_deliveries"][self.aid]
+        d["phase"]="SEND_PENDING"
+        self.state.save()
+        which, process = self.sender(
+            "SENDER_STAGE=SUBMIT_ONLY_RESTORE_READY\n"
+            "RESULT=CHAT_DRAFT_RESTORE_READY\n")
+        with which, process as call:
+            native.recover_submit_only(self.state,self.aid)
+        call.assert_called_once()
+        record=self.state.outbound_lookup(self.aid)
+        self.assertEqual(record["phase"],"READY")
+        self.assertEqual(record["restore_count"],1)
+        self.assertEqual(record["submit_only_attempt_count"],0)
+        self.assertIsNotNone(self.state.lookup(self.aid))
+
     def test_retry_journal_survives_restart_and_prevents_duplicate_enter(self):
         d=self.state.data["outbound_deliveries"][self.aid]
         d["phase"]="SEND_PENDING"

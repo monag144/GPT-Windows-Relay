@@ -292,10 +292,12 @@ class State:
             self._mutate_and_save(mutate)
             return old
 
-    def finish_submit_only_retry(self,aid:str,phase:str,*,no_target:bool=False,stage:str=''):
+    def finish_submit_only_retry(self,aid:str,phase:str,*,no_target:bool=False,stage:str='',restore_ready:bool=False):
         """Reconcile one UIA-only button attempt; no re-press or re-execution."""
         if phase not in {'SUBMITTED','SUBMIT_UNCERTAIN','SEND_PENDING'}:
             raise RelayError('invalid send-only retry outcome')
+        if restore_ready and (no_target or stage!='SUBMIT_ONLY_RESTORE_READY'):
+            raise RelayError('invalid saved-result restoration evidence')
         with self.lock:
             outcome=None
             def mutate():
@@ -306,7 +308,12 @@ class State:
                 origin=d.get('retry_origin_phase')
                 if origin not in {'SEND_PENDING'}:
                     raise RelayError('send-only retry origin missing')
-                if no_target:
+                if restore_ready:
+                    d['phase']='READY'
+                    d['submit_only_attempt_count']=0
+                    d['last_send_only_deferral']='RESTORE_SAVED_RESULT'
+                    d['restore_count']=int(d.get('restore_count',0) or 0)+1
+                elif no_target:
                     d['phase']=origin
                     d['submit_only_attempt_count']=0
                     d['last_send_only_deferral']='NO_VERIFIED_OWN_CHAT_DRAFT'

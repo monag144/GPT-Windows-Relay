@@ -10,12 +10,17 @@ SOURCE = SENDER.read_text(encoding="utf-8")
 PS = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 class SenderHotfixTests(unittest.TestCase):
-    def test_chat_waits_for_complete_frame(self):
+    def test_fresh_chat_uses_owned_input_and_send_transition(self):
         loop = SOURCE.split("for($i=0;$i -lt 40;$i++){", 1)[1].split(
             "Write-Output 'SENDER_STAGE=TEXT_INSERTION_VERIFIED'", 1)[0]
         chat = loop.split("if($isChatComposer){", 1)[1].split(
             "if(Test-EditorContainsMarker", 1)[0]
-        self.assertIn("Test-ExactOwnDraft", chat)
+        fresh=chat.split("if($freshChatInput){",1)[1].split("if(Test-ExactOwnDraft",1)[0]
+        self.assertIn("Assert-CurrentTarget $target",fresh)
+        self.assertIn("$null -eq $sendBefore",fresh)
+        self.assertIn("$null -ne $send",fresh)
+        self.assertIn("EDITOR_SEND_ENABLEMENT_VERIFIED",fresh)
+        self.assertNotIn("Test-ExactOwnDraft",fresh)
         self.assertIn("continue", chat)
         self.assertIn("CHAT_SEND_PENDING", loop)
 
@@ -124,13 +129,13 @@ if((Get-CourierDraftState $expected @('','')) -cne 'NO_READ'){throw 'empty read 
 $rich='[GPT_WINDOWS_RESULT] {"id":"canary","stdout":"a  b '+[char]0x00e9+' '+[char]0x00a0+'","n":12} [/GPT_WINDOWS_RESULT]'
 $richExpected=ConvertTo-CourierFrameComparison $rich
 $transport=ConvertTo-CourierChatTransport $rich
-if($transport -match '[^\x20-\x7e]'){throw 'non-ASCII transport'}
-if(-not $transport.Contains('a\u0020\u0020b')){throw 'spaces not escaped'}
-if((Get-CourierDraftState $richExpected @($transport,"`n")) -cne 'MATCH'){throw 'ASCII frame or empty provider rejected'}
+if(-not $transport.Contains('a  b')){throw 'literal spaces changed'}
+if(-not $transport.Contains([string][char]0x00e9)){throw 'Unicode changed'}
+if((Get-CourierDraftState $richExpected @($transport,"`n")) -cne 'MATCH'){throw 'original frame or empty provider rejected'}
 $formatted=$transport.Replace('{"id"',('{'+[char]0x00a0+'"id"'))
 if((Get-CourierDraftState $richExpected @($formatted)) -cne 'MATCH'){throw 'UIA structural space rejected'}
-if((Get-CourierDraftState $richExpected @($transport.Replace('\u0020\u0020','\u0020'))) -cne 'MISMATCH'){throw 'changed escaped string accepted'}
-if((Get-CourierDraftState $richExpected @($transport.Replace('\u00a0','\u0020'))) -cne 'MISMATCH'){throw 'NBSP data silently changed'}
+if((Get-CourierDraftState $richExpected @($transport.Replace('a  b','a b'))) -cne 'MISMATCH'){throw 'changed escaped string accepted'}
+if((Get-CourierDraftState $richExpected @($transport.Replace([string][char]0x00a0,' '))) -cne 'MISMATCH'){throw 'NBSP data silently changed'}
 $body=$transport.Substring('[GPT_WINDOWS_RESULT]'.Length)
 $body=$body.Substring(0,$body.LastIndexOf('[/GPT_WINDOWS_RESULT]'))
 $parsed=$body | ConvertFrom-Json
@@ -141,9 +146,9 @@ $longExpected=ConvertTo-CourierFrameComparison $long
 $longTransport=ConvertTo-CourierChatTransport $long
 $shortRead=$longTransport.Substring(0,4096)
 if((Get-CourierSubmissionState $longExpected @($shortRead,$longTransport) 'long' $nonce) -cne 'MATCH'){throw 'truncated peer vetoed valid long draft'}
-$representation=$longTransport.Replace('a\u0020b','a b')
+$representation=$longTransport.Replace('a b','a\u0020b')
 if((Get-CourierSubmissionState $longExpected @($shortRead,$representation) 'long' $nonce) -cne 'MATCH'){throw 'equivalent formatting blocked'}
-$different=$longTransport.Replace('a\u0020b','a\u0020c')
+$different=$longTransport.Replace('a b','a c')
 if((Get-CourierSubmissionState $longExpected @($shortRead,$different) 'long' $nonce) -cne 'RECEIPT_BOUND_FRAME'){throw 'owned complete frame rejected'}
 foreach($bad in @($shortRead,('human '+$longTransport),$longTransport.Replace('"long"','"other"'),$longTransport.Replace($nonce,'NATIVE-RECEIPT-ffffffffffffffffffffffffffffffff'),$longTransport.Replace('[/GPT_WINDOWS_RESULT]',''))){
     if((Get-CourierSubmissionState $longExpected @($bad) 'long' $nonce) -cne 'NO_OWN_COMPLETE_FRAME'){throw 'unowned or incomplete frame accepted'}
