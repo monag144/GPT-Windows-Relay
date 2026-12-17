@@ -295,3 +295,8 @@ Purpose: Restore authentication through the existing browser and previously auth
 Outcome: OK, exit 0 at relay level; authentication rejected by portal: incorrect username/password/SSN combination. CHATGPT_RESTORED: True. No payroll writes. Autofill alone was insufficient, consistent with the earlier login recovery sequence.
 032 | PAYCOM-20261216-032 | Dispatch prepared; receipt pending
 Purpose: Repeat the previously successful correction of the authorized username and identification suffix, preserving the browser-autofilled password. Submit once and inspect only authentication-status controls. If rejected again, stop authentication retries to avoid account lockout. No secrets included in public log; no payroll writes requested.
+
+032 | PAYCOM-20261216-032 | 2026-12-17 07:26:00–07:26:01 UTC | 932 ms
+Outcome: COMMAND_FAILED, exit 1. Authentication fields unavailable. The command stopped before entering or submitting login data. CHATGPT_RESTORED: True. No payroll writes. The failure is a control-discovery failure, not a second credential rejection.
+033 | PAYCOM-20261216-033 | Dispatch prepared; receipt pending
+Purpose: Read-only inspection of the visible employee portal document to determine whether the login form changed, an authentication challenge is displayed, or a session is available. Limit output to relevant control labels and identifiers; do not extract field values or submit authentication. Restore ChatGPT focus. No payroll writes. Remaining future shifts are not eligible for completed-work reconciliation.
