@@ -32,6 +32,10 @@ class NativeSmartScrollTests(unittest.TestCase):
         self.assertIn("$cfg.auto_read -ne $false", SOURCE)
         self.assertIn("$runtime.phase -eq 'DELIVERING'", SOURCE)
         self.assertIn("$runtime.delivery_active -eq $true", SOURCE)
+        self.assertIn("$null -eq $runtime.delivery_active", SOURCE)
+        self.assertIn("function Select-TranscriptTail", SOURCE)
+        self.assertIn("tail_candidates=$script:tailCandidateCount", SOURCE)
+        self.assertIn("tail_mode=$script:tailReadMode", SOURCE)
         self.assertIn("(Test-SameForeground $chat)", SOURCE)
         self.assertIn("$controls.bottom.Count -eq 1", SOURCE)
         self.assertIn("$eligible.Count -eq 1", SOURCE)
@@ -72,7 +76,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile('__FOLLOW__',[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors | Out-String)}
-foreach($name in @('Invoke-FollowPass','Reset-FollowActivity','Get-AppendedTranscriptText')){
+foreach($name in @('Invoke-FollowPass','Reset-FollowActivity','Get-AppendedTranscriptText','Select-TranscriptTail')){
     $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -145,6 +149,15 @@ if((Get-AppendedTranscriptText 'old' 'old plus') -cne ' plus'){throw 'append mis
 if((Get-AppendedTranscriptText 'old' 'different document') -cne ''){throw 'navigation mistaken for generation'}
 $anchor='abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!?'
 if((Get-AppendedTranscriptText ('old'+$anchor) ($anchor+' new')) -cne ' new'){throw 'sliding tail append missing'}
+if((Get-AppendedTranscriptText "existing text`n" "existing text added`n") -cne ' added'){throw 'paragraph sentinel blocked appended text'}
+$one=@{text='conversation transcript';rank=0}
+$two=@{text='conversation transcript';rank=0}
+$short=@{text='short';rank=1}
+if((Select-TranscriptTail @($one,$two,$short)) -cne $one.text){throw 'duplicate document providers blocked transcript'}
+$conflict=@{text=('x' * $one.text.Length);rank=0}
+if((Select-TranscriptTail @($one,$conflict)) -cne ''){throw 'conflicting equal-length providers accepted'}
+$preferred=@{text=$one.text;rank=1}
+if((Select-TranscriptTail @($conflict,$preferred)) -cne $preferred.text){throw 'read-only tie preference failed'}
 'SCROLL_STATE_MACHINE=PASS'
 """.replace("__FOLLOW__", str(FOLLOW).replace("'", "''"))
         result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],
@@ -167,6 +180,9 @@ $OwnerPid=123
 $script:lastScrollDiagnostic=''
 $script:lastScrollWrite=[DateTime]::MinValue
 $script:scrollPassCount=0
+$script:tailReadMode='TRANSCRIPT_READ'
+$script:tailCandidateCount=1
+$script:lastTail='synthetic transcript'
 # Existing status from a previous worker.
 [IO.File]::WriteAllText($scrollStatusPath,'{"action":"NO_FOREGROUND_CHAT"}')
 $p=@{action='IDLE';generation=0;bottom=1;active=$false}

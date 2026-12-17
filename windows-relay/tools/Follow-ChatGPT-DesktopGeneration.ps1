@@ -30,6 +30,8 @@ $script:lastCommandToken=$null
 $script:lastScrollDiagnostic=''
 $script:lastScrollWrite=[DateTime]::MinValue
 $script:scrollPassCount=0
+$script:tailCandidateCount=0
+$script:tailReadMode='UNREAD'
 function Test-FollowAllowed {
     try {
         foreach($flag in @('.relay-paused','.relay-off','.relay-kill','.relay-kill-hud')){
@@ -39,7 +41,10 @@ function Test-FollowAllowed {
         # Do not compete with the sender for composer focus mid-input.
         if(Test-Path -LiteralPath $statusPath){
             $runtime=Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if($runtime.phase -eq 'DELIVERING' -or $runtime.delivery_active -eq $true){return $false}
+            # delivery_active is the current worker latch. The legacy phase
+            # can remain DELIVERING after the sender has finished.
+            if($runtime.delivery_active -eq $true -or
+               ($null -eq $runtime.delivery_active -and $runtime.phase -eq 'DELIVERING')){return $false}
         }
         return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false -and $cfg.smart_scroll -ne $false)
     }catch{return $false}
@@ -87,36 +92,82 @@ function Get-VisibleChatControls($chat){
     }
     return @{generation=$generation;bottom=$bottom}
 }
+function Select-TranscriptTail([object[]]$candidates){
+    # Prefer the longest conversation document. Identical nested provider
+    # reads are not ambiguity; ties between distinct equally good reads are.
+    $best=''
+    $rank=-1
+    $ambiguous=$false
+    foreach($candidate in $candidates){
+        $body=[string]$candidate.text
+        if([string]::IsNullOrEmpty($body)){continue}
+        $quality=[int]$candidate.rank
+        if($body.Length -gt $best.Length -or
+           ($body.Length -eq $best.Length -and $quality -gt $rank)){
+            $best=$body
+            $rank=$quality
+            $ambiguous=$false
+        }elseif($body.Length -eq $best.Length -and $quality -eq $rank -and
+                $body -cne $best){
+            $ambiguous=$true
+        }
+    }
+    if($ambiguous){return ''}
+    return $best
+}
 function Get-TranscriptTail($chat){
-    # A bounded transcript tail is kept only in process memory to detect
-    # genuine appended text and the end of a relay packet. Never log it.
+    # The native command scanner successfully reads TextPattern documents
+    # without requiring IsReadOnlyAttribute to be a literal true. WebView
+    # can expose mixed or unsupported range attributes for the conversation
+    # document. Accept those for observation, not for arbitrary input.
+    $script:tailCandidateCount=0
+    $script:tailReadMode='NO_DOCUMENT'
     $condition=[System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Document)
     $docs=$chat.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-    $ranges=@()
+    $candidates=@()
     foreach($doc in $docs){
         try{
             if($doc.Current.IsOffscreen -or -not $doc.Current.IsEnabled){continue}
+            $value=$null
+            if($doc.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and
+               -not $value.Current.IsReadOnly){continue}
             $pattern=$null
             if(-not $doc.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$pattern)){continue}
-            $range=$pattern.DocumentRange
-            $readonly=$range.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
-            if($readonly -is [bool] -and $readonly){$ranges+= $range}
+            $whole=$pattern.DocumentRange
+            $readonly=$null
+            try{$readonly=$whole.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)}catch{}
+            if($readonly -is [bool] -and -not $readonly){continue}
+            $rank=if($readonly -is [bool] -and $readonly){1}else{0}
+            $body=''
+            try{
+                $tail=$whole.Clone()
+                $start=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+                $end=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+                $tail.MoveEndpointByRange($start,$whole,$end)
+                [void]$tail.MoveEndpointByUnit($start,[System.Windows.Automation.Text.TextUnit]::Character,-4096)
+                $body=[string]$tail.GetText(-1)
+            }catch{
+                # Some providers support GetText but not range endpoints.
+                # Use the same read-only method as the working scanner.
+                $body=[string]$whole.GetText(-1)
+            }
+            if($body.Length -gt 4096){$body=$body.Substring($body.Length-4096)}
+            if($body.Length -gt 0){$candidates+=@{text=$body;rank=$rank}}
         }catch{}
     }
-    if($ranges.Count -ne 1){return ''}
-    try{
-        $whole=$ranges[0]
-        $tail=$whole.Clone()
-        $start=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
-        $end=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
-        $tail.MoveEndpointByRange($start,$whole,$end)
-        [void]$tail.MoveEndpointByUnit($start,[System.Windows.Automation.Text.TextUnit]::Character,-2048)
-        return [string]$tail.GetText(-1)
-    }catch{return ''}
+    $script:tailCandidateCount=$candidates.Count
+    if($candidates.Count -eq 0){return ''}
+    $chosen=Select-TranscriptTail $candidates
+    $script:tailReadMode=if($chosen.Length -gt 0){'TRANSCRIPT_READ'}else{'AMBIGUOUS_TRANSCRIPT'}
+    return $chosen
 }
 function Get-AppendedTranscriptText([string]$previous,[string]$current){
+    # The provider often keeps a final paragraph/newline sentinel while
+    # new generated text is inserted immediately before it.
+    $previous=[regex]::Replace($previous,'[\r\n\u200B\uFEFF]+$','')
+    $current=[regex]::Replace($current,'[\r\n\u200B\uFEFF]+$','')
     if([string]::IsNullOrEmpty($previous) -or [string]::IsNullOrEmpty($current) -or
        $previous -ceq $current){return ''}
     # A different tail is not necessarily generation: browsing history or
@@ -135,6 +186,9 @@ function Get-AppendedTranscriptText([string]$previous,[string]$current){
 }
 function Test-TranscriptActivity($chat){
     $tail=Get-TranscriptTail $chat
+    # Do not erase a usable baseline on a transient provider read failure.
+    if([string]::IsNullOrEmpty($tail)){return @{changed=$false;completed=$false}}
+    $tail=[regex]::Replace($tail,'[\r\n\u200B\uFEFF]+$','')
     $added=''
     $completed=$false
     if($script:lastTailHwnd -eq $chat.hwnd){
@@ -164,6 +218,8 @@ function Test-NewAcceptedCommand {
     }catch{return $false}
 }
 function Reset-FollowActivity {
+    $script:tailCandidateCount=0
+    $script:tailReadMode='UNREAD'
     $script:lastTail=''
     $script:lastTailHwnd=[IntPtr]::Zero
     $script:followUntil=[DateTime]::MinValue
@@ -300,7 +356,7 @@ function Write-FollowDiagnostic($pass){
     # Only commit the cache after publication succeeds, so transient errors
     # cannot permanently suppress a retry of the same diagnostic.
     $script:scrollPassCount++
-    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom+':'+$pass.active)
+    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom+':'+$pass.active+':'+$script:tailReadMode)
     $now=[DateTime]::UtcNow
     if($key -ceq $script:lastScrollDiagnostic -and
        ($now-$script:lastScrollWrite).TotalSeconds -lt 5){return}
@@ -308,7 +364,9 @@ function Write-FollowDiagnostic($pass){
     try{
         $data=[ordered]@{action=$pass.action;generation=$pass.generation;bottom=$pass.bottom;
                        active=$pass.active;worker_pid=$PID;owner_pid=$OwnerPid;
-                       pass_count=$script:scrollPassCount;updated_utc=$now.ToString('o')}
+                       pass_count=$script:scrollPassCount;tail_mode=$script:tailReadMode;
+                       tail_candidates=$script:tailCandidateCount;
+                       tail_chars=$script:lastTail.Length;updated_utc=$now.ToString('o')}
         [IO.File]::WriteAllText($temp,($data | ConvertTo-Json -Compress))
         if([IO.File]::Exists($scrollStatusPath)){
             # Windows PowerShell can coerce $null to an empty string when
