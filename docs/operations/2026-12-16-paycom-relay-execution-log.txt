@@ -305,3 +305,8 @@ Purpose: Read-only inspection of the visible employee portal document to determi
 Outcome: OK, exit 0. Confirmed portal was displaying the authentication rejection screen, not the login form. Back button identified by automation ID btnBackToLogin. This explains missing fields in operation 032. CHATGPT_RESTORED: True. No payroll writes.
 034 | PAYCOM-20261216-034 | Dispatch prepared; receipt pending
 Purpose: Navigate back from the rejection screen, poll for the actual login form, and inspect required controls. Read-only with respect to payroll and credentials; no authentication submission. Restore ChatGPT focus. Aggregate verification remains outstanding; future scheduled shifts remain ineligible for completed-work entry.
+
+034 | PAYCOM-20261216-034 | 2026-12-17 07:27:33–07:27:36 UTC | 2,257 ms
+Outcome: OK, exit 0. Back navigation succeeded; login form returned. Required controls identified by stable automation IDs txtlogin, txtpass and userpinid. LOGIN_FORM_READY; CHATGPT_RESTORED: True. No authentication submission or payroll writes.
+035 | PAYCOM-20261216-035 | Dispatch prepared; receipt pending
+Purpose: Use the newly identified stable login-control IDs to correct the authorized username and identification suffix, preserve the browser-autofilled password, submit once, and inspect authentication status. Do not expose field values in output. If rejected or challenged, report the actual state and do not repeatedly submit. No payroll writes. Public log omits secret values.
