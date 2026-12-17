@@ -326,7 +326,10 @@ while(-not $owner.HasExited){
             $pass=Invoke-FollowPass $previous
             Write-FollowDiagnostic $pass
             $previous=if($pass.active){$pass.hwnd}else{[IntPtr]::Zero}
-            if($pass.hwnd -eq [IntPtr]::Zero){Reset-FollowActivity}
+            if($pass.hwnd -eq [IntPtr]::Zero){
+                Reset-FollowActivity
+                [void](Test-NewAcceptedCommand)
+            }
         }else{
             # Turning Smart Scroll off resets its session; an active
             # delivery only pauses it, preserving the command-stop latch.
@@ -336,6 +339,15 @@ while(-not $owner.HasExited){
                 [void](Test-NewAcceptedCommand)
                 Write-FollowDiagnostic @{action='DISABLED';generation=0;bottom=0;active=$false}
             }else{
+                # Consume a command accepted during a delivery pause now,
+                # rather than mistaking its delayed token for a command
+                # generated in the next response after the result is sent.
+                if(Test-NewAcceptedCommand){
+                    $script:commandSuppressed=$true
+                    $script:followUntil=[DateTime]::MinValue
+                    $script:quietUntil=[DateTime]::UtcNow.AddSeconds(3)
+                    $script:lastGenerating=$false
+                }
                 Write-FollowDiagnostic @{action='PAUSED_BY_POLICY';generation=0;bottom=0;active=$false}
             }
         }

@@ -59,6 +59,9 @@ class NativeSmartScrollTests(unittest.TestCase):
         self.assertIn('control["smart_scroll"] = True',RUNNER)
         self.assertIn('control["smart_scroll"] = False',RUNNER)
         self.assertIn("scroll_command_token=uuid.uuid4().hex",RUNNER)
+        paused=SOURCE.split("# Consume a command accepted during a delivery pause now,",1)[1]
+        self.assertIn("if(Test-NewAcceptedCommand)",paused)
+        self.assertIn("$script:lastGenerating=$false",paused)
         compile(hud,str(ROOT/"hud.py"),"exec")
 
     @unittest.skipUnless(PS, "PowerShell required")
