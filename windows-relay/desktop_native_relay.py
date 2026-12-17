@@ -46,6 +46,8 @@ FORCE_CLEAR_REQUESTS = HOME / "force-clear-requests"
 FORCE_CLEAR_RECEIPTS = HOME / "force-clear-receipts"
 FORCE_READ_REQUESTS = HOME / "force-read-requests"
 FORCE_READ_RECEIPTS = HOME / "force-read-receipts"
+DELIVERY_CONTROL_REQUESTS = HOME / "delivery-control-requests"
+STATUS_LOCK = threading.Lock()
 FORCE_READ_HELPER = TOOLS / "Read-Foreground-Action.ps1"
 LOOP_INTERVAL = 0.5
 FOREGROUND_DELIVERY_INTERVAL = 1.0
@@ -114,14 +116,17 @@ def stop_requested() -> bool:
 
 
 def status_update(**fields):
-    prior = {}
-    try:
-        prior = json.loads(STATUS.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
-    prior.update(fields)
-    prior["updated_utc"] = utc()
-    write_json(STATUS, prior)
+    # Scanner and the single delivery worker publish independent activity.
+    # Serialize read/modify/write so neither loses the other's status fields.
+    with STATUS_LOCK:
+        prior = {}
+        try:
+            prior = json.loads(STATUS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        prior.update(fields)
+        prior["updated_utc"] = utc()
+        write_json(STATUS, prior)
 
 
 def runner_active() -> bool:
@@ -209,6 +214,52 @@ def clear_pending_deliveries(state: wr.State):
     note("NATIVE_PENDING_DELIVERY_QUEUE_CLEARED=" + str(len(removed)))
 
 
+def request_delivery_control(command: str, aid: str | None = None):
+    # Never open a second writable State while its singleton owns the journal.
+    allowed = {"retry-delivery", "force-delivery", "abort-delivery",
+               "clear-pending-deliveries"}
+    if command not in allowed or (command != "clear-pending-deliveries"
+            and (not isinstance(aid, str) or not wr.ID_RE.fullmatch(aid))):
+        raise ValueError("invalid delivery control")
+    DELIVERY_CONTROL_REQUESTS.mkdir(parents=True, exist_ok=True)
+    rid = uuid.uuid4().hex
+    write_json(DELIVERY_CONTROL_REQUESTS / (rid + ".json"),
+               {"id": rid, "command": command, "action_id": aid})
+    note("NATIVE_DELIVERY_CONTROL_QUEUED=" + command, "REQUEST=" + rid)
+    return rid
+
+
+def reconcile_delivery_controls(state: wr.State):
+    # Run only when the delivery worker is idle. Claim before mutation.
+    for path in sorted(DELIVERY_CONTROL_REQUESTS.glob("*.json")):
+        claimed = path.with_suffix(".claimed")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(data, dict) or data.get("id") != path.stem
+                    or not re.fullmatch(r"[0-9a-f]{32}", path.stem)):
+                raise ValueError("invalid delivery control request")
+            path.replace(claimed)
+            cmd, aid = data.get("command"), data.get("action_id")
+            if cmd == "clear-pending-deliveries":
+                clear_pending_deliveries(state)
+            elif cmd in {"retry-delivery", "force-delivery", "abort-delivery"}:
+                if not isinstance(aid, str) or not wr.ID_RE.fullmatch(aid):
+                    raise ValueError("invalid delivery action")
+                if cmd == "abort-delivery":
+                    abort_failed_delivery(state, aid)
+                else:
+                    release_failed_delivery(state, aid,
+                                            force_clear_composer=cmd == "force-delivery")
+            else:
+                raise ValueError("invalid delivery control command")
+            note("NATIVE_DELIVERY_CONTROL_COMPLETE=" + cmd, "REQUEST=" + path.stem)
+        except (RuntimeError, ValueError, OSError, wr.RelayError) as exc:
+            note("NATIVE_DELIVERY_CONTROL_FAILED=" + type(exc).__name__,
+                 "REQUEST=" + path.stem)
+        finally:
+            claimed.unlink(missing_ok=True)
+
+
 def get_status() -> dict:
     cfg = configuration()
     try:
@@ -227,6 +278,8 @@ def get_status() -> dict:
         "heartbeat_utc": live.get("updated_utc"),
         "phase": live.get("phase", "STOPPED"),
         "last_action": live.get("last_action"),
+        "delivery_action_id": live.get("delivery_action_id"),
+        "delivery_active": bool(live.get("delivery_active")),
         "last_result": live.get("last_result"),
         "delivery_blocked": live.get("delivery_blocked", False),
         "last_delivery_error": live.get("last_delivery_error"),
@@ -941,6 +994,64 @@ def foreground_probe_delay(delivery: dict | None) -> float:
     return FOREGROUND_DELIVERY_INTERVAL
 
 
+def rotate_delivery_candidates(ids: list[str], previous: str | None) -> list[str]:
+    """Prevent one stale draft or wrong conversation from starving the queue."""
+    if previous in ids:
+        i = ids.index(previous) + 1
+        return ids[i:] + ids[:i]
+    return ids
+
+
+def choose_delivery_job(ready: list[str], pending: list[str], last_kind: str | None,
+                        last_ready: str | None, last_pending: str | None):
+    ready = rotate_delivery_candidates(ready, last_ready)
+    pending = rotate_delivery_candidates(pending, last_pending)
+    if pending and (not ready or last_kind != "recovery"):
+        return "recovery", pending[0]
+    if ready:
+        return "initial", ready[0]
+    return None
+
+
+def launch_delivery_job(state: wr.State, kind: str, aid: str):
+    """Exactly one sender process at a time; scanner never joins it mid-loop."""
+    status_update(delivery_active=True, delivery_action_id=aid)
+    def work():
+        try:
+            if kind == "recovery":
+                recover_submit_only(state, aid)
+            else:
+                deliver(state, aid)
+        except Exception as exc:
+            # An interrupted SUBMITTING record is not a retryable input.
+            note("NATIVE_DELIVERY_WORKER_ERROR=" + type(exc).__name__, "ID=" + aid)
+            try:
+                record = state.outbound_lookup(aid) or {}
+                if record.get("phase") == "SUBMITTING":
+                    if record.get("retry_origin_phase") == "SEND_PENDING":
+                        state.finish_submit_only_retry(aid, "SUBMIT_UNCERTAIN",
+                                                       stage="DELIVERY_WORKER_ERROR")
+                    else:
+                        state.finish_outbound_delivery(aid, "SUBMIT_UNCERTAIN")
+                    state.record_outbound_sender_diagnostic(
+                        aid, "DELIVERY_WORKER_ERROR", type(exc).__name__)
+                status_update(last_delivery_stage="DELIVERY_WORKER_ERROR",
+                              last_delivery_error=type(exc).__name__,
+                              delivery_blocked=True)
+            except Exception as journal_exc:
+                note("NATIVE_DELIVERY_JOURNAL_ERROR=" + type(journal_exc).__name__,
+                     "ID=" + aid)
+        finally:
+            status_update(delivery_active=False)
+    job = threading.Thread(target=work, name="native-result-delivery", daemon=False)
+    try:
+        job.start()
+    except Exception:
+        status_update(delivery_active=False)
+        raise
+    return job
+
+
 def launch_smart_scroll():
     """One native UIA follower, independent of command execution and egress."""
     ps = shutil.which("powershell.exe")
@@ -980,6 +1091,7 @@ def runner():
         note("CMD_PYTHON_POWERSHELL_BASE64=SUPPORTED")
         note("PERSISTENT_ARM=" + str(configuration()["armed"]).upper())
         status_update(pid=os.getpid(), phase="BASELINING",
+                      delivery_active=False, delivery_action_id=None,
                       runner_source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
         # Keep the singleton alive at sign-in even if ChatGPT starts later.
         # Establish the first baseline only after its UIA document is ready.
@@ -988,6 +1100,13 @@ def runner():
         next_foreground_probe = 0.0
         deferred_foreground_hwnd = None
         next_submit_only_probe = 0.0
+        delivery_job = None
+        delivery_job_kind = None
+        delivery_job_aid = None
+        delivery_job_hwnd = None
+        last_ready_aid = None
+        last_pending_aid = None
+        last_job_kind = None
         # This worker has its own journal lock and does not use ChatGPT UIA.
         # Slow API responses cannot delay the scanner or other native actions.
         forward_activity = {"active": False}
@@ -1025,59 +1144,59 @@ def runner():
                     note("NATIVE_SMART_SCROLL_STARTED")
                 except (OSError, RuntimeError) as exc:
                     note("NATIVE_SMART_SCROLL_UNAVAILABLE=" + type(exc).__name__)
-            # One journal owner reconciles confirmed receipts regardless of
-            # whether ChatGPT is open. This never sends or reexecutes packets.
-            reconcile_receipt_requests(state)
-            # Manual FORCE CLEAR is applied by the same journal owner before
-            # scanning new instructions or claiming any outbound delivery.
-            reconcile_force_clear_requests(state)
-            # Manual reads use the existing singleton and ID journal, even with Auto Read OFF.
+            # Observe completion without waiting on UIA. A single shared
+            # State owns execution and delivery transitions in this process.
+            if delivery_job is not None and not delivery_job.is_alive():
+                delivery_job.join()
+                if delivery_job_kind == "recovery":
+                    next_submit_only_probe = time.monotonic() + 5.0
+                else:
+                    next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL
+                    delay = foreground_probe_delay(state.outbound_lookup(delivery_job_aid))
+                    if delay == NO_TARGET_RETRY_INTERVAL:
+                        deferred_foreground_hwnd = delivery_job_hwnd
+                        next_foreground_probe = time.monotonic() + delay
+                delivery_job = None
             policy = configuration()
             if state.armed != policy["armed"]:
                 state.set_armed(policy["armed"])
-            reconcile_force_read_requests(state)
-            # Send-only retry of a saved chat draft, never a command replay.
-            policy = configuration()
-            if (policy["armed"] and policy["auto_send"] and not stop_requested()
-                    and time.monotonic() >= next_submit_only_probe):
-                next_submit_only_probe = time.monotonic() + 5.0
-                try:
-                    # Only an explicitly pending saved draft is eligible.
-                    # An ambiguous prior submit must never be clicked again.
-                    candidates = [aid for aid in state.list_claimable_submit_retries()
-                                  if (state.outbound_lookup(aid) or {}).get("phase") == "SEND_PENDING"]
-                    if candidates:
-                        recover_submit_only(state, candidates[0])
-                except (RuntimeError, ValueError, wr.RelayError, OSError) as exc:
-                    note("NATIVE_SUBMIT_ONLY_LOOP_ERROR=" + type(exc).__name__,
-                         str(exc)[:120])
-            # The output queue is INDEPENDENT of ChatGPT's packet scanner:
-            # a pending result can be inserted into focused Notepad or another
-            # foreground editor even when the ChatGPT app is closed.
-            policy = configuration()
-            if (policy["armed"] and policy["auto_send"] and not stop_requested()
-                    and foreground_probe_due(time.monotonic(), next_foreground_probe,
+            if delivery_job is None:
+                # Queue mutations and manual focus-changing reads do not
+                # race with a sender that may already have pressed Send.
+                reconcile_receipt_requests(state)
+                reconcile_force_clear_requests(state)
+                reconcile_delivery_controls(state)
+                reconcile_force_read_requests(state)
+                policy = configuration()
+                if policy["armed"] and policy["auto_send"] and not stop_requested():
+                    pending = []
+                    ready = []
+                    if time.monotonic() >= next_submit_only_probe:
+                        pending = [aid for aid in state.list_claimable_submit_retries()
+                                   if (state.outbound_lookup(aid) or {}).get("phase") == "SEND_PENDING"]
+                    if foreground_probe_due(time.monotonic(), next_foreground_probe,
                                              deferred_foreground_hwnd,
-                                             current_foreground_hwnd())):
-                next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL
-                deferred_foreground_hwnd = None
-                try:
-                    for aid in state.list_claimable_outbound_ids():
-                        if delivery_held(aid):
-                            continue
-                        attempted_hwnd = current_foreground_hwnd()
-                        deliver(state, aid)
-                        delay = foreground_probe_delay(state.outbound_lookup(aid))
-                        if delay == NO_TARGET_RETRY_INTERVAL:
-                            # A verified no-target result was deferred untouched.
-                            # Keep FIFO and journal evidence; wait for focus change
-                            # or a bounded retry instead of repeatedly launching UIA.
-                            deferred_foreground_hwnd = attempted_hwnd
-                            next_foreground_probe = time.monotonic() + delay
-                        break  # one foreground result per polling interval
-                except (RuntimeError, ValueError, wr.RelayError, OSError) as exc:
-                    note("NATIVE_FOREGROUND_DELIVERY_ERROR=" + type(exc).__name__,
-                         str(exc)[:120])
+                                             current_foreground_hwnd()):
+                        deferred_foreground_hwnd = None
+                        for aid in state.list_claimable_outbound_ids():
+                            if not delivery_held(aid):
+                                ready.append(aid)
+                    choice = choose_delivery_job(ready, pending, last_job_kind,
+                                                 last_ready_aid, last_pending_aid)
+                    if choice:
+                        delivery_job_kind, delivery_job_aid = choice
+                        delivery_job_hwnd = current_foreground_hwnd()
+                        last_job_kind = delivery_job_kind
+                        if delivery_job_kind == "recovery":
+                            last_pending_aid = delivery_job_aid
+                        else:
+                            last_ready_aid = delivery_job_aid
+                        try:
+                            delivery_job = launch_delivery_job(
+                                state, delivery_job_kind, delivery_job_aid)
+                        except (RuntimeError, OSError) as exc:
+                            note("NATIVE_DELIVERY_LAUNCH_FAILED=" + type(exc).__name__)
+            # Read-only scanner runs while an outbound sender is recovering.
             forward_report = dict(forward_activity)
             runner_stage = "SCANNING_CHATGPT_APP"
             try:
@@ -1160,7 +1279,11 @@ def runner():
                 smart_scroll_process.terminate()
             except OSError:
                 pass
-        status_update(pid=None, phase="OFF")
+        # Do not release the singleton while an old sender can still act.
+        # OFF is already set; sender checks it before any further input.
+        if delivery_job is not None:
+            delivery_job.join()
+        status_update(pid=None, phase="OFF", delivery_active=False)
         note("NATIVE_RELAY_OFF")
     return 0
 
@@ -1242,19 +1365,31 @@ def main():
     if args.command == "retry-delivery":
         if not args.action_id:
             raise SystemExit("retry-delivery requires an action ID")
-        release_failed_delivery(wr.State(STATE), args.action_id)
+        if runner_active():
+            request_delivery_control(args.command, args.action_id)
+        else:
+            release_failed_delivery(wr.State(STATE), args.action_id)
         return 0
     if args.command == "force-delivery":
         if not args.action_id:
             raise SystemExit("force-delivery requires an action ID")
-        release_failed_delivery(wr.State(STATE), args.action_id, force_clear_composer=True)
+        if runner_active():
+            request_delivery_control(args.command, args.action_id)
+        else:
+            release_failed_delivery(wr.State(STATE), args.action_id, force_clear_composer=True)
         return 0
     if args.command == "abort-delivery":
         if not args.action_id: raise SystemExit("abort-delivery requires an action ID")
-        abort_failed_delivery(wr.State(STATE), args.action_id)
+        if runner_active():
+            request_delivery_control(args.command, args.action_id)
+        else:
+            abort_failed_delivery(wr.State(STATE), args.action_id)
         return 0
     if args.command == "clear-pending-deliveries":
-        clear_pending_deliveries(wr.State(STATE))
+        if runner_active():
+            request_delivery_control(args.command, args.action_id)
+        else:
+            clear_pending_deliveries(wr.State(STATE))
         return 0
     if args.command == 'hud-mode':
         select_original_hud()

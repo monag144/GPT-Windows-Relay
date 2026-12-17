@@ -160,7 +160,10 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("FOREGROUND_SENDER", NATIVE)
         self.assertIn("state.defer_outbound_delivery(aid)", NATIVE)
         self.assertIn("next_foreground_probe = time.monotonic() + FOREGROUND_DELIVERY_INTERVAL", owner)
-        self.assertIn("foreground_probe_delay(state.outbound_lookup(aid))", owner)
+        self.assertIn("foreground_probe_delay(state.outbound_lookup(delivery_job_aid))", owner)
+        self.assertIn("if delivery_job is not None and not delivery_job.is_alive():",owner)
+        self.assertIn("delivery_job = launch_delivery_job(",owner)
+        self.assertIn("reconcile_delivery_controls(state)",owner)
         self.assertLess(owner.index("for aid in state.list_claimable_outbound_ids()"),
                         owner.index("candidates = read_scan(require_app=True)"))
         self.assertEqual(owner.count("for aid in state.list_claimable_outbound_ids()"), 1)
@@ -173,6 +176,12 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("elif phase=='AWAITING_TEXT_FIELD': title='READY'", hud)
         cli = (ROOT / "command_courier.py").read_text(encoding="utf-8")
         self.assertIn('"AWAITING_TEXT_FIELD"', cli)
+
+    def test_delivery_scheduler_rotates_and_alternates_work(self):
+        self.assertEqual(native.choose_delivery_job(["a","b"],["old","new"],None,None,None),("recovery","old"))
+        self.assertEqual(native.choose_delivery_job(["a","b"],["old","new"],"recovery","a","old"),("initial","b"))
+        self.assertEqual(native.choose_delivery_job(["a","b"],["old","new"],"initial","b","old"),("recovery","new"))
+        self.assertEqual(native.choose_delivery_job([],[],None,None,None),None)
 
     def test_app_neutral_editor_cannot_blindly_press_enter_or_run_code(self):
         self.assertIn("Get-ForegroundEditable", SENDER)

@@ -22,6 +22,7 @@ class NativeSmartScrollTests(unittest.TestCase):
         self.assertIn("ProcessName -ine 'ChatGPT'", SOURCE)
         self.assertIn("$cfg.auto_read -ne $false", SOURCE)
         self.assertIn("$runtime.phase -eq 'DELIVERING'", SOURCE)
+        self.assertIn("$runtime.delivery_active -eq $true", SOURCE)
         self.assertIn("(Test-SameForeground $chat)", SOURCE)
         self.assertIn("$controls.bottom.Count -eq 1", SOURCE)
         self.assertIn("$eligible.Count -eq 1", SOURCE)

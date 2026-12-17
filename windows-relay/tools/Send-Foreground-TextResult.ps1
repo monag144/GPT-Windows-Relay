@@ -721,8 +721,11 @@ function Get-CourierSourceEvidence($target,[string]$actionId,[string]$marker){
             if(-not $node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$p)){continue}
             $range=$p.DocumentRange
             $text=[string]$range.GetText(-1)
-            if($text.Contains($marker) -or $null -ne $range.FindText($marker,$false,$false)){
-                $foundReceipt=$true
+            if($text.Contains($marker)){$foundReceipt=$true}
+            else{
+                try{
+                    if($null -ne $range.FindText($marker,$false,$false)){$foundReceipt=$true}
+                }catch{Add-CourierReadError $_}
             }
             if(-not $text.Contains($actionId)){continue}
             foreach($match in [regex]::Matches($text,$pattern)){

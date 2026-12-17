@@ -142,7 +142,7 @@ class CourierHudStartupTests(unittest.TestCase):
             snap=hud.native_snapshot()
         self.assertEqual(snap["title"],"READY")
         self.assertEqual(snap["outbound_unresolved_count"],1)
-        self.assertEqual(snap["phase"],"Send pending • verified draft")
+        self.assertEqual(snap["phase"],"Send pending • recovery required")
         self.assertEqual(snap["native_delivery_phase"],"SEND_PENDING")
         self.assertNotIn("Delivery paused",snap["phase"])
         self.assertTrue(snap["online"])

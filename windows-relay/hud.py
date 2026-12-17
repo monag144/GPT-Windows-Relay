@@ -147,6 +147,8 @@ def native_snapshot():
     armed=bool(report.get('native_armed'))
     off=bool(report.get('native_off'))
     phase=str(report.get('phase') or 'UNKNOWN').upper()
+    delivery_active=bool(report.get('delivery_active'))
+    if delivery_active and phase!='EXECUTING':phase='DELIVERING'
     delivery_blocked=bool(report.get('delivery_blocked'))
     delivery_error=str(report.get('last_delivery_error') or '-')
     if off: title='OFF'
@@ -159,18 +161,32 @@ def native_snapshot():
     else: title='READY'
     state=read_json(native.STATE,{})
     detail,active=action_detail(state)
-    aid=str(report.get('last_action') or (detail.get('id') if detail else '') or '-')
+    execution_aid=str(detail.get('id') or '-') if detail else '-'
+    aid=str(report.get('last_action') or execution_aid)
     result=str(report.get('last_result') or '-')
     deliveries=state.get('outbound_deliveries',{})
+    delivery_aid=str(report.get('delivery_action_id') or '')
+    actual=(deliveries.get(delivery_aid) if isinstance(deliveries,dict) else None)
+    if delivery_active or (isinstance(actual,dict) and actual.get('phase') in
+                           ('READY','SEND_PENDING','PRE_SUBMIT_FAILED','SUBMIT_UNCERTAIN','SUBMITTING')):
+        if not active and delivery_aid:
+            aid=delivery_aid
+        elif active:
+            aid=execution_aid
     delivery=(deliveries.get(aid) if isinstance(deliveries,dict) else None)
     delivery_phase=str(delivery.get('phase') or '') if isinstance(delivery,dict) else ''
     outstanding_count=(sum(1 for item in deliveries.values()
                            if isinstance(item,dict) and item.get('phase')
                            in ('READY','PRE_SUBMIT_FAILED','SUBMIT_UNCERTAIN','SEND_PENDING'))
                        if isinstance(deliveries,dict) else 0)
-    cmd=command_preview(detail.get('command') if detail else '')
-    exact=(('ID: '+aid+'\nRESULT: '+result+'\nSHELL: '+str(detail.get('shell') or '-')+'\n\n'+str(detail.get('command') or '(command not retained)'))
-           if detail else 'ID: '+aid+'\nRESULT: '+result)
+    shown_detail=detail if detail and execution_aid==aid else None
+    cmd=command_preview(shown_detail.get('command') if shown_detail else '')
+    exact=(('ID: '+aid+'\nRESULT: '+result+'\nSHELL: '+str(shown_detail.get('shell') or '-')+'\n\n'+str(shown_detail.get('command') or '(command not retained)'))
+           if shown_detail else 'ID: '+aid+'\nRESULT: '+result)
+    if delivery_aid:
+        exact+='\nDELIVERY ID: '+delivery_aid
+    if execution_aid!='-' and execution_aid!=aid:
+        exact+='\nLAST EXECUTION ID: '+execution_aid
     # The global sender latch may be left over from an earlier operation.
     # Show the durable state of the selected receipt, never infer submission.
     if delivery_phase:
@@ -184,7 +200,9 @@ def native_snapshot():
         # A real engine failure, active operation or operator stop takes priority.
         pass
     elif delivery_phase=='SEND_PENDING':
-        phase_line='Send pending • verified draft'
+        phase_line='Send pending • recovery required'
+        if isinstance(delivery,dict) and delivery.get('last_sender_stage'):
+            exact+='\nDELIVERY STAGE: '+str(delivery['last_sender_stage'])
     elif delivery_phase=='SUBMIT_UNCERTAIN':
         phase_line='Delivery unconfirmed • not resent'
     elif delivery_phase=='PRE_SUBMIT_FAILED':
@@ -204,6 +222,8 @@ def native_snapshot():
             'OUTPUT_SELECTION_WAITING':'complete output selection',
             'OUTPUT_TARGET_PROBE_FAILED':'target probe failed',
             'CHAT_EDITOR_HAS_UNRELATED_DRAFT':'composer has existing draft',
+            'CHAT_SOURCE_ACTION_NOT_VISIBLE':'open originating conversation',
+            'SUBMIT_ONLY_RESTORE_READY':'restoring saved result',
         }
         phase_line='Output queued • '+waiting_reasons.get(stage,'waiting for text field')
         if stage:exact+='\nOUTPUT PROBE: '+stage
@@ -346,7 +366,7 @@ def native_composer_clear():
     """
     import desktop_native_relay as native
     status=native.get_status()
-    if status.get("native_running") and status.get("phase")=="DELIVERING":
+    if status.get("native_running") and (status.get("phase")=="DELIVERING" or status.get("delivery_active")):
         raise RuntimeError("COMPOSER_CLEAR_REFUSE_DURING_NATIVE_DELIVERY")
     script=Path(__file__).resolve().parent/"tools"/"Send-ChatGPT-DesktopHeartbeat.ps1"
     if not script.is_file():raise RuntimeError("Native ChatGPT composer helper unavailable")

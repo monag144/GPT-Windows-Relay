@@ -28,7 +28,7 @@ function Test-FollowAllowed {
         # Do not compete with the sender for composer focus mid-input.
         if(Test-Path -LiteralPath $statusPath){
             $runtime=Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if($runtime.phase -eq 'DELIVERING'){return $false}
+            if($runtime.phase -eq 'DELIVERING' -or $runtime.delivery_active -eq $true){return $false}
         }
         return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false)
     }catch{return $false}
