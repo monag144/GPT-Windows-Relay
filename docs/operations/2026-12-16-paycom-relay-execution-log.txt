@@ -182,7 +182,7 @@ ADDITIONAL NON-RELAY OPERATIONS / EVIDENCE LIMITATIONS
 
 FINAL ACCOUNTING
 27 numbered packets: 24 native receipts, 3 without native receipts.
-18 OK receipts; 6 COMMAND_FAILED receipts.
+19 OK receipts; 5 COMMAND_FAILED receipts.
 OK receipts include partial/unsuccessful UI objectives; they are not all functional passes.
 Five punch pairs submitted and their persistence verified across three completed-shift rows.
 Existing entries preserved; no duplicate punches observed in affected rows.
