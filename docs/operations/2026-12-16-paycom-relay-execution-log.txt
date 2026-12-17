@@ -300,3 +300,8 @@ Purpose: Repeat the previously successful correction of the authorized username 
 Outcome: COMMAND_FAILED, exit 1. Authentication fields unavailable. The command stopped before entering or submitting login data. CHATGPT_RESTORED: True. No payroll writes. The failure is a control-discovery failure, not a second credential rejection.
 033 | PAYCOM-20261216-033 | Dispatch prepared; receipt pending
 Purpose: Read-only inspection of the visible employee portal document to determine whether the login form changed, an authentication challenge is displayed, or a session is available. Limit output to relevant control labels and identifiers; do not extract field values or submit authentication. Restore ChatGPT focus. No payroll writes. Remaining future shifts are not eligible for completed-work reconciliation.
+
+033 | PAYCOM-20261216-033 | 2026-12-17 07:26:46–07:26:47 UTC | 1,229 ms
+Outcome: OK, exit 0. Confirmed portal was displaying the authentication rejection screen, not the login form. Back button identified by automation ID btnBackToLogin. This explains missing fields in operation 032. CHATGPT_RESTORED: True. No payroll writes.
+034 | PAYCOM-20261216-034 | Dispatch prepared; receipt pending
+Purpose: Navigate back from the rejection screen, poll for the actual login form, and inspect required controls. Read-only with respect to payroll and credentials; no authentication submission. Restore ChatGPT focus. Aggregate verification remains outstanding; future scheduled shifts remain ineligible for completed-work entry.
