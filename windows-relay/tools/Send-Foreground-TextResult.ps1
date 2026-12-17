@@ -494,6 +494,20 @@ function Test-EmptyOrPlaceholder([string]$value){
 
 function Assert-CurrentTarget($target){
     Assert-OutputPolicyUnchanged
+    if($target.background){
+        # Send-only recovery may invoke an already-owned ChatGPT draft
+        # without taking the foreground. This route never types or clicks.
+        $window=[System.Windows.Automation.AutomationElement]::FromHandle($target.handle)
+        if($null -eq $window -or
+           ($window.GetRuntimeId() -join ',') -cne ($target.window.GetRuntimeId() -join ',') -or
+           ($target.editor.GetRuntimeId() -join ',') -cne $target.runtimeId -or
+           -not (Test-EligibleEditor $window $target.editor) -or
+           -not (Test-ChatGPTSubmissionTarget $target) -or
+           -not (Test-SelectedOutput $target)){
+            throw 'FOCUSED_EDITOR_CHANGED_DURING_INPUT'
+        }
+        return
+    }
     if([CourierForegroundInput]::GetForegroundWindow() -ne $target.handle){
         throw 'FOREGROUND_TARGET_CHANGED_DURING_INPUT'
     }
@@ -715,17 +729,43 @@ function Get-CourierSubmissionState([string]$expected,[string[]]$reads,[string]$
     $owned=@()
     foreach($body in $reads){
         if(Test-EmptyOrPlaceholder $body){continue}
+        # Exact canonical equality also accepts harmless UIA whitespace
+        # outside JSON tokens, even if that provider's rendering is not
+        # accepted by ConvertFrom-Json directly.
+        if((ConvertTo-CourierFrameComparison $body) -ceq $expected){return 'MATCH'}
         if(Get-CourierOwnedFrame $body $actionId $marker){
             $owned+= $body
         }
     }
     if($owned.Count -eq 0){return 'NO_OWN_COMPLETE_FRAME'}
-    foreach($body in $owned){
-        if((ConvertTo-CourierFrameComparison $body) -ceq $expected){return 'MATCH'}
-    }
     # The frame remains parseable and belongs to this saved result.
     # Record this separately: UIA text can differ from the saved outbox.
     return 'RECEIPT_BOUND_FRAME'
+}
+
+function Read-CourierTextRangeInChunks($range){
+    # UIA providers can cap a whole-document GetText call. Reconstruct the
+    # same document through bounded character ranges without using clipboard,
+    # keyboard shortcuts or selected text.
+    $start=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+    $end=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $unit=[System.Windows.Automation.Text.TextUnit]::Character
+    $part=$range.Clone()
+    $part.MoveEndpointByRange($end,$range,$start)
+    $result=New-Object System.Text.StringBuilder
+    for($i=0;$i -lt 512;$i++){
+        $before=$part.Clone()
+        [void]$part.MoveEndpointByUnit($end,$unit,2048)
+        if($part.CompareEndpoints($end,$range,$end) -gt 0){
+            $part.MoveEndpointByRange($end,$range,$end)
+        }
+        if($part.CompareEndpoints($end,$before,$end) -le 0){return $null}
+        [void]$result.Append([string]$part.GetText(-1))
+        if($result.Length -gt 1100000){return $null}
+        if($part.CompareEndpoints($end,$range,$end) -eq 0){return $result.ToString()}
+        $part.MoveEndpointByRange($start,$part,$end)
+    }
+    return $null
 }
 
 function Test-ExactOwnDraft($target,[string]$marker){
@@ -755,6 +795,19 @@ function Test-ExactOwnDraft($target,[string]$marker){
         }catch{}
         Assert-CurrentTarget $target
         $script:exactDraftState=Get-CourierSubmissionState $expected $reads $NativeActionId $marker
+        if($script:exactDraftState -eq 'NO_OWN_COMPLETE_FRAME' -and $null -ne $t){
+            try{
+                $range=$t.DocumentRange
+                if($null -ne $range.FindText($marker,$false,$false) -and
+                   $null -ne $range.FindText('[/GPT_WINDOWS_RESULT]',$false,$false)){
+                    $full=Read-CourierTextRangeInChunks $range
+                    if($null -ne $full){
+                        $script:exactDraftState=Get-CourierSubmissionState $expected @($full) $NativeActionId $marker
+                    }
+                }
+            }catch{}
+        }
+        Assert-CurrentTarget $target
         return ($script:exactDraftState -in @('MATCH','RECEIPT_BOUND_FRAME'))
     }catch{return $false}
 }
@@ -768,6 +821,40 @@ function Test-ChatGPTSubmissionTarget($target){
         $kind=[string]$target.editor.Current.ControlType.ProgrammaticName
         return ($kind -in @('ControlType.Edit','ControlType.Document'))
     }catch{return $false}
+}
+
+function Get-BackgroundPendingChatTarget([string]$marker){
+    # A pending result is already typed and has a unique durable receipt.
+    # Search only ChatGPT, and only if the operator selected ChatGPT or AUTO.
+    # This never activates a window, changes focus, types, or clears a draft.
+    if($script:outputPolicy.mode -ne 'auto' -and
+       -not ($script:outputPolicy.mode -eq 'selected' -and
+             [string]$script:outputPolicy.app -ieq 'ChatGPT')){return $null}
+    $root=[System.Windows.Automation.AutomationElement]::RootElement
+    $windows=$root.FindAll([System.Windows.Automation.TreeScope]::Children,
+                           [System.Windows.Automation.Condition]::TrueCondition)
+    $matchesFound=@()
+    foreach($window in $windows){
+        try{
+            $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
+            if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT' -or $window.Current.IsOffscreen){continue}
+            $hwnd=[IntPtr]$window.Current.NativeWindowHandle
+            if($hwnd -eq [IntPtr]::Zero){continue}
+            $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                   [System.Windows.Automation.Condition]::TrueCondition)
+            foreach($node in $nodes){
+                if(-not (Test-EligibleEditor $window $node)){continue}
+                $candidate=@{window=$window;editor=$node;handle=$hwnd;
+                    runtimeId=($node.GetRuntimeId() -join ',');native=$false;background=$true}
+                if((Test-EditorContainsMarker $candidate $marker) -and
+                   (Test-ExactOwnDraft $candidate $marker)){
+                    $matchesFound+= $candidate
+                }
+            }
+        }catch{}
+    }
+    if($matchesFound.Count -eq 1){return $matchesFound[0]}
+    return $null
 }
 
 function Invoke-ExistingDraftSubmit($target,$send){
@@ -794,6 +881,9 @@ function Invoke-ExistingDraftSubmit($target,$send){
         Write-Output 'SENDER_STAGE=SUBMIT_ONLY_CLICK_COMPLETED'
         return
     }
+    # A background-owned draft can only use UIA Invoke; a physical
+    # mouse click could hit an unrelated foreground application.
+    if($target.background){throw 'SUBMIT_ONLY_BACKGROUND_INVOKE_UNAVAILABLE'}
     $bounds=$send.Current.BoundingRectangle
     $root=$target.window.Current.BoundingRectangle
     $x=[int][Math]::Round(($bounds.Left+$bounds.Right)/2)
@@ -996,6 +1086,14 @@ try{
                 $script:targetProbe='SELECTED_FIELD_NOT_FOCUSED'
                 $target=$null
             }
+            if($SubmitExistingOnly -and
+               ($null -eq $target -or -not (Test-ChatGPTSubmissionTarget $target))){
+                $pending=Get-BackgroundPendingChatTarget $NativeReceiptMarker
+                if($null -ne $pending){
+                    $target=$pending
+                    $script:targetProbe='BACKGROUND_OWNED_CHAT_DRAFT'
+                }
+            }
         }
     }catch{
         $reason=$_.Exception.Message
@@ -1009,7 +1107,8 @@ try{
         exit 0
     }
     if($script:autoFocused){Write-Output 'SENDER_STAGE=FOREGROUND_EDITOR_AUTOFOCUSED'}
-    Write-Output 'SENDER_STAGE=FOREGROUND_TEXT_FIELD_FOUND'
+    if($target.background){Write-Output 'SENDER_STAGE=BACKGROUND_OWNED_CHAT_DRAFT'}
+    else{Write-Output 'SENDER_STAGE=FOREGROUND_TEXT_FIELD_FOUND'}
     if($target.native){
         # Generic Win32 editors are text destinations only, never an
         # unverified Send/Enter target. Verify readback on the same HWND.
@@ -1274,6 +1373,7 @@ try{
         if($SubmitExistingOnly -and $reason -in @(
             'SUBMIT_ONLY_SEND_CONTROL_NOT_IDENTIFIED',
             'SUBMIT_ONLY_SEND_CONTROL_NOT_READY',
+            'SUBMIT_ONLY_BACKGROUND_INVOKE_UNAVAILABLE',
             'SUBMIT_ONLY_BUTTON_OUTSIDE_WINDOW',
             'SUBMIT_ONLY_CURSOR_UNAVAILABLE',
             'SUBMIT_ONLY_CURSOR_MOVE_FAILED',

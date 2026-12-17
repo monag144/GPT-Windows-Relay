@@ -26,6 +26,30 @@ class SenderHotfixTests(unittest.TestCase):
         self.assertIn("'MATCH','RECEIPT_BOUND_FRAME'",verify)
         self.assertNotIn("Get-CourierDraftState $expected $reads",verify)
 
+    def test_background_recovery_is_owned_and_invoke_only(self):
+        helper=SOURCE.split("function Get-BackgroundPendingChatTarget(",1)[1].split(
+            "function Invoke-ExistingDraftSubmit(",1)[0]
+        self.assertIn("$matchesFound.Count -eq 1",helper)
+        self.assertIn("Test-ExactOwnDraft $candidate $marker",helper)
+        self.assertIn("Test-EditorContainsMarker $candidate $marker",helper)
+        self.assertIn("background=$true",helper)
+        for term in ("SetFocus(", "TypeUnicode(", "mouse_event", "SetForegroundWindow"):
+            self.assertNotIn(term,helper)
+        invoke=SOURCE.split("function Invoke-ExistingDraftSubmit(",1)[1].split(
+            "function Recover-ExistingChatDraft(",1)[0]
+        self.assertLess(invoke.index("$invoke.Invoke()"),invoke.index("SUBMIT_ONLY_BACKGROUND_INVOKE_UNAVAILABLE"))
+        self.assertLess(invoke.index("SUBMIT_ONLY_BACKGROUND_INVOKE_UNAVAILABLE"),invoke.index("::mouse_event([uint32]2"))
+        self.assertIn("$pending=Get-BackgroundPendingChatTarget $NativeReceiptMarker",SOURCE)
+
+    def test_long_text_range_readback_is_bounded_and_non_mutating(self):
+        helper=SOURCE.split("function Read-CourierTextRangeInChunks(",1)[1].split(
+            "function Test-ExactOwnDraft(",1)[0]
+        self.assertIn("MoveEndpointByUnit($end,$unit,2048)",helper)
+        self.assertIn("$part.CompareEndpoints($end,$range,$end)",helper)
+        self.assertIn("$i -lt 512",helper)
+        self.assertIn("Read-CourierTextRangeInChunks $range",SOURCE)
+        self.assertNotIn(".Select()",helper)
+
     def test_recovery_prefers_native_invoke(self):
         helper=SOURCE.split("function Invoke-ExistingDraftSubmit(",1)[1].split(
             "function Recover-ExistingChatDraft(",1)[0]
