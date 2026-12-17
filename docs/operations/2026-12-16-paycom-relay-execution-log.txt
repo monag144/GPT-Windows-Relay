@@ -280,3 +280,8 @@ Outcome: OK, exit 0; functional reconciliation unsuccessful. Local time confirme
 The original legacy spreadsheet attachment is present in conversation storage, but no successful parsed extraction was obtained. No claim of independent schedule verification is made.
 029 | PAYCOM-20261216-029 | Dispatch prepared; receipt pending
 Purpose: Discover only employee-portal/timecard tabs, select the appropriate existing tab and inspect the visible target document for authentication or current timecard status. Read the aggregate if available; do not modify punches or approve the timecard. Restore ChatGPT focus. This addresses the restrictive active-window title filter in 028.
+
+029 | PAYCOM-20261216-029 | 2026-12-17 07:23:16–07:23:18 UTC | 2,604 ms
+Outcome: OK, exit 0. Two portal tabs found. Selected tab displayed Log In, not the authenticated dashboard/timecard. CHATGPT_RESTORED: True. No punches modified; aggregate still unverified. Existing session may have expired, or the selected tab may be unauthenticated while another tab remains available.
+030 | PAYCOM-20261216-030 | Dispatch prepared; receipt pending
+Purpose: Inspect the two matching portal tabs separately for an existing authenticated dashboard/timecard, using document-scoped controls. Prefer an existing session; if neither tab is authenticated, report authentication required without resubmitting credentials. If a dashboard is found, open View Timecard and read the aggregate. No payroll writes or approval. Restore ChatGPT focus.
