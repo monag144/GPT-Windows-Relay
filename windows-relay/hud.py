@@ -250,6 +250,7 @@ def native_snapshot():
         'preview':cmd,'exact':exact,'conversation_lock_enabled':None,'native_mode':True,
         'auto_send':bool(report.get('auto_send')),
         'auto_read':bool(report.get('auto_read',True)),
+        'smart_scroll':bool(report.get('smart_scroll',True)),
         'native_armed':armed, 'native_off':off, 'native_phase':phase,
         'native_delivery_phase':delivery_phase,
         'outbound_unresolved_count':outstanding_count,
@@ -322,6 +323,16 @@ def native_auto_read(enabled):
     python=Path(sys.executable)
     if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
     action='auto-read-on' if enabled else 'auto-read-off'
+    flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
+    subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
+                     cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+
+def native_smart_scroll(enabled):
+    import desktop_native_relay as native
+    python=Path(sys.executable)
+    if python.name.lower()=='pythonw.exe': python=python.with_name('python.exe')
+    action='smart-scroll-on' if enabled else 'smart-scroll-off'
     flags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0
     subprocess.Popen([str(python),'-B',str(Path(native.__file__).resolve()),action],
                      cwd=str(Path(native.__file__).resolve().parent),stdin=subprocess.DEVNULL,
@@ -709,6 +720,10 @@ def run_ui():
                              activebackground="#1967d2",activeforeground=FG,bd=0,
                              highlightthickness=0,padx=7,pady=1,cursor="hand2")
     force_read_btn.pack(side="right",padx=(0,5))
+    smart_scroll_btn=tk.Button(footer,text="Scroll: ON",font=("Segoe UI",8,"bold"),bg="#137333",fg=FG,
+                              activebackground="#188038",activeforeground=FG,
+                              bd=0,padx=5,pady=1,cursor="hand2")
+    smart_scroll_btn.pack(side="right",padx=(0,5))
     # The HUD checkbox controls a single linked sign-in entry point:
     # Command Courier starts/reuses the native engine and existing HUD.
     startup_var=tk.BooleanVar(value=False)
@@ -1156,6 +1171,10 @@ def run_ui():
         if not native_mode():return
         native_auto_read(not bool(auto_read_btn.cget('text')=='Auto Read: ON'))
     auto_read_btn.configure(command=toggle_auto_read)
+    def toggle_smart_scroll():
+        if not native_mode():return
+        native_smart_scroll(smart_scroll_btn.cget('text')!='Scroll: ON')
+    smart_scroll_btn.configure(command=toggle_smart_scroll)
 
     colors={"OFFLINE":BAD,"DISCONNECTED":BAD,"KILL FAILED":BAD,"KILLING RELAY":BAD,"KILLING HUD":BAD,"OFF":MUTED,"STOPPED":WARN,"STALLED":BAD,"RECOVERING":WARN,"APPROVAL REQUIRED":BAD,"RECOVERY ADVICE":WARN,"RECOVERY INVALID":BAD,"WAITING":WARN,"WAITING FOR GPT TURN END":WARN,"DELIVERING":WARN,"RESULT READY":WARN,"STARTING":WARN,"DISCOVERED":WARN,"REPLAY SUPPRESSED":WARN,"RUNNING":GOOD,"READY":GOOD,"PAUSED":WARN}
     def refresh():
@@ -1280,6 +1299,11 @@ def run_ui():
                                     bg='#137333' if reading_auto else '#7f1d1d',
                                     activebackground='#188038' if reading_auto else '#991b1b',
                                     state='normal' if snap['online'] and armed and not snap.get('native_off') else 'disabled')
+            scrolling=bool(snap.get('smart_scroll',True))
+            smart_scroll_btn.configure(text='Scroll: ON' if scrolling else 'Scroll: OFF',
+                                       bg='#137333' if scrolling else '#7f1d1d',
+                                       activebackground='#188038' if scrolling else '#991b1b',
+                                       state='normal')
             reading=bool(manual_read["id"] and manual_read["result"] is None)
             force_read_btn.configure(text="READING…" if reading else "FORCE READ",
                                      state='normal' if snap["online"] and armed and not snap.get("native_off") and not reading else 'disabled')
@@ -1323,6 +1347,7 @@ def run_ui():
         settings_startup_check.configure(state='disabled')
         auto_read_btn.configure(text='Auto Read: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         force_read_btn.configure(state='disabled')
+        smart_scroll_btn.configure(text='Scroll: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         auto_send_btn.configure(text='Auto Send: OFF',bg='#7f1d1d',activebackground='#991b1b',state='disabled')
         force_clear_btn.configure(text="FORCE CLEAR",state='disabled')
         force_command_btn.configure(state='disabled'); force_abort_btn.configure(state='disabled'); clear_queue_check.configure(state='disabled')

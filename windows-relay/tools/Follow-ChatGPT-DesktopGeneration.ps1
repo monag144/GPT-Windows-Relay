@@ -20,9 +20,13 @@ $configPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\desktop-control.
 $statusPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\runtime-status.json'
 $relayRoot=Split-Path -Parent $PSScriptRoot
 $scrollStatusPath=Join-Path $env:LOCALAPPDATA 'GPTWindowsRelayDesktop\smart-scroll-status.json'
-$script:lastTailFingerprint=''
+$script:lastTail=''
 $script:lastTailHwnd=[IntPtr]::Zero
 $script:followUntil=[DateTime]::MinValue
+$script:commandSuppressed=$false
+$script:quietUntil=[DateTime]::MinValue
+$script:lastGenerating=$false
+$script:lastCommandToken=$null
 $script:lastScrollDiagnostic=''
 function Test-FollowAllowed {
     try {
@@ -35,7 +39,7 @@ function Test-FollowAllowed {
             $runtime=Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
             if($runtime.phase -eq 'DELIVERING' -or $runtime.delivery_active -eq $true){return $false}
         }
-        return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false)
+        return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false -and $cfg.smart_scroll -ne $false)
     }catch{return $false}
 }
 function Get-ForegroundChat {
@@ -81,9 +85,9 @@ function Get-VisibleChatControls($chat){
     }
     return @{generation=$generation;bottom=$bottom}
 }
-function Get-TranscriptTailFingerprint($chat){
-    # Only a unique, visible read-only document can provide the streaming
-    # signal. Do not inspect or expose composer content; hash the tail locally.
+function Get-TranscriptTail($chat){
+    # A bounded transcript tail is kept only in process memory to detect
+    # genuine appended text and the end of a relay packet. Never log it.
     $condition=[System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Document)
@@ -107,21 +111,63 @@ function Get-TranscriptTailFingerprint($chat){
         $end=[System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
         $tail.MoveEndpointByRange($start,$whole,$end)
         [void]$tail.MoveEndpointByUnit($start,[System.Windows.Automation.Text.TextUnit]::Character,-2048)
-        $body=[string]$tail.GetText(-1)
-        $sha=[System.Security.Cryptography.SHA256]::Create()
-        try{return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)))}
-        finally{$sha.Dispose()}
+        return [string]$tail.GetText(-1)
     }catch{return ''}
 }
+function Get-AppendedTranscriptText([string]$previous,[string]$current){
+    if([string]::IsNullOrEmpty($previous) -or [string]::IsNullOrEmpty($current) -or
+       $previous -ceq $current){return ''}
+    # A different tail is not necessarily generation: browsing history or
+    # changing chats can replace the document. Require an actual suffix
+    # overlap with new text, not an arbitrary fingerprint change.
+    if($current.StartsWith($previous,[StringComparison]::Ordinal)){
+        return $current.Substring($previous.Length)
+    }
+    if($previous.Length -lt 64){return ''}
+    $anchor=$previous.Substring($previous.Length-64)
+    $at=$current.LastIndexOf($anchor,[StringComparison]::Ordinal)
+    if($at -ge 0 -and $at+64 -lt $current.Length){
+        return $current.Substring($at+64)
+    }
+    return ''
+}
 function Test-TranscriptActivity($chat){
-    $hash=Get-TranscriptTailFingerprint $chat
-    $changed=($script:lastTailHwnd -eq $chat.hwnd -and
-              -not [string]::IsNullOrEmpty($script:lastTailFingerprint) -and
-              -not [string]::IsNullOrEmpty($hash) -and
-              $hash -cne $script:lastTailFingerprint)
+    $tail=Get-TranscriptTail $chat
+    $added=''
+    $completed=$false
+    if($script:lastTailHwnd -eq $chat.hwnd){
+        $added=Get-AppendedTranscriptText $script:lastTail $tail
+        if($added.Length -gt 0){
+            $close='[/GPT_WINDOWS_ACTION]'
+            $prefix=$script:lastTail.Substring([Math]::Max(0,$script:lastTail.Length-($close.Length-1)))
+            # Catch a closing delimiter split across consecutive polls.
+            $completed=($prefix+$added).Contains($close)
+        }
+    }
     $script:lastTailHwnd=$chat.hwnd
-    $script:lastTailFingerprint=$hash
-    return $changed
+    $script:lastTail=$tail
+    return @{changed=($added.Length -gt 0);completed=$completed}
+}
+function Test-NewAcceptedCommand {
+    # The scanner publishes a token after reserving a fresh action. This
+    # provides an independent stop signal even when the tail is unreadable.
+    try{
+        $runtime=Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $token=[string]$runtime.scroll_command_token
+        $changed=($null -ne $script:lastCommandToken -and
+                  -not [string]::IsNullOrEmpty($token) -and
+                  $token -cne $script:lastCommandToken)
+        $script:lastCommandToken=$token
+        return $changed
+    }catch{return $false}
+}
+function Reset-FollowActivity {
+    $script:lastTail=''
+    $script:lastTailHwnd=[IntPtr]::Zero
+    $script:followUntil=[DateTime]::MinValue
+    $script:commandSuppressed=$false
+    $script:quietUntil=[DateTime]::MinValue
+    $script:lastGenerating=$false
 }
 function Invoke-VerifiedBottom($chat,$controls){
     if(-not (Test-SameForeground $chat)){return 'INACTIVE'}
@@ -208,18 +254,42 @@ function Invoke-FollowPass($previousHwnd,[switch]$Inspect){
     $active=($controls.generation.Count -gt 0)
     $action='IDLE'
     if(-not $Inspect){
-        if($script:lastTailHwnd -ne $chat.hwnd){$script:followUntil=[DateTime]::MinValue}
-        $changed=Test-TranscriptActivity $chat
-        # Native ChatGPT often exposes the down-arrow but no Stop control.
-        # The arrow itself is sufficient: keep following each time it
-        # reappears, including the final tail/code block after generation.
-        if($active -or $changed -or $controls.bottom.Count -gt 0){
-            $script:followUntil=[DateTime]::UtcNow.AddSeconds(8)
+        if($script:lastTailHwnd -ne $chat.hwnd){Reset-FollowActivity}
+        $activity=Test-TranscriptActivity $chat
+        $accepted=Test-NewAcceptedCommand
+        $now=[DateTime]::UtcNow
+        $rising=($active -and -not $script:lastGenerating)
+        $script:lastGenerating=$active
+        # A fresh relay frame is the end of this follow session, even if
+        # GPT keeps generating prose after it. Reveal its final tail once.
+        if($activity.completed -or $accepted){
+            if(-not $script:commandSuppressed -and
+               ($active -or $activity.changed -or $now -lt $script:followUntil)){
+                $action=Invoke-VerifiedBottom $chat $controls
+            }
+            $script:commandSuppressed=$true
+            $script:followUntil=[DateTime]::MinValue
+            $script:quietUntil=$now.AddSeconds(3)
+            return @{active=$active;hwnd=$chat.hwnd;action='COMMAND_COMPLETE';generation=$controls.generation.Count;bottom=$controls.bottom.Count}
         }
-        $follow=($active -or ($previousHwnd -eq $chat.hwnd) -or
-                 $controls.bottom.Count -gt 0 -or
-                 [DateTime]::UtcNow -lt $script:followUntil)
-        if($follow){$action=Invoke-VerifiedBottom $chat $controls}
+        if($script:commandSuppressed){
+            if($rising){
+                # A distinct new generation starts a new follow session.
+                $script:commandSuppressed=$false
+            }else{
+                if($active -or $activity.changed){$script:quietUntil=$now.AddSeconds(3)}
+                elseif($now -ge $script:quietUntil){$script:commandSuppressed=$false}
+                return @{active=$active;hwnd=$chat.hwnd;action='COMMAND_FOLLOW_STOPPED';generation=$controls.generation.Count;bottom=$controls.bottom.Count}
+            }
+        }
+        if($active -or $activity.changed){
+            $script:followUntil=$now.AddMilliseconds(2400)
+        }
+        # The arrow is an actuator, never evidence of activity by itself.
+        # Ordinary manual scrolling in an idle conversation is untouched.
+        if($active -or $activity.changed -or $now -lt $script:followUntil){
+            $action=Invoke-VerifiedBottom $chat $controls
+        }
     }
     return @{active=$active;hwnd=$chat.hwnd;action=$action;generation=$controls.generation.Count;bottom=$controls.bottom.Count}
 }
@@ -256,16 +326,18 @@ while(-not $owner.HasExited){
             $pass=Invoke-FollowPass $previous
             Write-FollowDiagnostic $pass
             $previous=if($pass.active){$pass.hwnd}else{[IntPtr]::Zero}
-            if($pass.hwnd -eq [IntPtr]::Zero){
-                $script:lastTailHwnd=[IntPtr]::Zero
-                $script:lastTailFingerprint=''
-                $script:followUntil=[DateTime]::MinValue
-            }
+            if($pass.hwnd -eq [IntPtr]::Zero){Reset-FollowActivity}
         }else{
-            # Pause during sender activity, but resume if the arrow is
-            # visible or generation resumes on the next foreground pass.
+            # Turning Smart Scroll off resets its session; an active
+            # delivery only pauses it, preserving the command-stop latch.
             $previous=[IntPtr]::Zero
-            Write-FollowDiagnostic @{action='PAUSED_BY_POLICY';generation=0;bottom=0;active=$false}
+            if($cfg.smart_scroll -eq $false){
+                Reset-FollowActivity
+                [void](Test-NewAcceptedCommand)
+                Write-FollowDiagnostic @{action='DISABLED';generation=0;bottom=0;active=$false}
+            }else{
+                Write-FollowDiagnostic @{action='PAUSED_BY_POLICY';generation=0;bottom=0;active=$false}
+            }
         }
     }catch{
         # Provider churn is transient. Do not steal focus or stop the runner.

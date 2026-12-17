@@ -13,10 +13,14 @@ PS = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 class NativeSmartScrollTests(unittest.TestCase):
     def test_generation_follows_until_final_pass(self):
-        self.assertIn("$active -or ($previousHwnd -eq $chat.hwnd)", SOURCE)
-        self.assertIn("$controls.bottom.Count -gt 0", SOURCE)
+        self.assertIn("$active -or $activity.changed -or $now -lt $script:followUntil", SOURCE)
         self.assertIn("Test-TranscriptActivity $chat", SOURCE)
-        self.assertIn("AddSeconds(8)", SOURCE)
+        self.assertIn("AddMilliseconds(2400)", SOURCE)
+        self.assertIn("COMMAND_COMPLETE", SOURCE)
+        self.assertIn("COMMAND_FOLLOW_STOPPED", SOURCE)
+        self.assertIn("Test-NewAcceptedCommand", SOURCE)
+        self.assertIn("$cfg.smart_scroll -ne $false", SOURCE)
+        self.assertNotIn("$controls.bottom.Count -gt 0", SOURCE)
         self.assertIn("smart-scroll-status.json", SOURCE)
         self.assertIn("$previous=if($pass.active){$pass.hwnd}else{[IntPtr]::Zero}", SOURCE)
         self.assertIn("Start-Sleep -Milliseconds $IntervalMilliseconds", SOURCE)
@@ -46,6 +50,17 @@ class NativeSmartScrollTests(unittest.TestCase):
         self.assertIn("while(-not $owner.HasExited)", SOURCE)
         compile(RUNNER, str(ROOT / "desktop_native_relay.py"), "exec")
 
+    def test_persistent_toggle_is_independent_of_read_and_send(self):
+        hud=(ROOT/"hud.py").read_text(encoding="utf-8")
+        self.assertIn("smart_scroll_btn.pack",hud)
+        self.assertIn("command=toggle_smart_scroll",hud)
+        self.assertIn("Scroll: ON",hud)
+        self.assertIn("Scroll: OFF",hud)
+        self.assertIn('control["smart_scroll"] = True',RUNNER)
+        self.assertIn('control["smart_scroll"] = False',RUNNER)
+        self.assertIn("scroll_command_token=uuid.uuid4().hex",RUNNER)
+        compile(hud,str(ROOT/"hud.py"),"exec")
+
     @unittest.skipUnless(PS, "PowerShell required")
     def test_generation_state_machine(self):
         code = r"""
@@ -53,15 +68,18 @@ $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile('__FOLLOW__',[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors | Out-String)}
-$node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-FollowPass'},$true)
-. ([scriptblock]::Create($node.Extent.Text))
+foreach($name in @('Invoke-FollowPass','Reset-FollowActivity','Get-AppendedTranscriptText')){
+    $node=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    . ([scriptblock]::Create($node.Extent.Text))
+}
 $script:window=[IntPtr]42
-$script:generating=1
+$script:generating=0
 $script:arrow=1
 $script:changed=$false
-$script:lastTailHwnd=[IntPtr]42
-$script:followUntil=[DateTime]::MinValue
+$script:completed=$false
+$script:accepted=$false
 $script:actions=0
+Reset-FollowActivity
 function Get-ForegroundChat {
     if($script:window -eq [IntPtr]::Zero){return $null}
     return @{hwnd=$script:window}
@@ -69,38 +87,60 @@ function Get-ForegroundChat {
 function Get-VisibleChatControls($chat){
     return @{generation=@(1..$script:generating | Where-Object {$_ -gt 0 -and $_ -le $script:generating});bottom=@(1..$script:arrow | Where-Object {$_ -gt 0 -and $_ -le $script:arrow})}
 }
-function Test-TranscriptActivity($chat){return $script:changed}
+function Test-TranscriptActivity($chat){
+    $script:lastTailHwnd=$chat.hwnd
+    return @{changed=$script:changed;completed=$script:completed}
+}
+function Test-NewAcceptedCommand {return $script:accepted}
 function Invoke-VerifiedBottom($chat,$controls){
     $script:actions++
     return 'BOTTOM_BUTTON'
 }
 $p=Invoke-FollowPass ([IntPtr]::Zero)
+if($script:actions -ne 0){throw 'idle arrow stole manual scrolling'}
+$script:generating=1
+$p=Invoke-FollowPass ([IntPtr]::Zero)
 if(-not $p.active -or $script:actions -ne 1){throw 'generation did not follow'}
-$script:generating=2
+$script:completed=$true
 $p=Invoke-FollowPass $p.hwnd
-if(-not $p.active -or $script:actions -ne 2){throw 'generation with multiple controls did not follow'}
+if($p.action -ne 'COMMAND_COMPLETE' -or $script:actions -ne 2){throw 'missing final command pass'}
+$script:completed=$false
+$script:changed=$true
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 2){throw 'continued scrolling after complete command'}
+$script:generating=0
+$script:changed=$false
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 2){throw 'idle scroll after command'}
+$script:generating=1
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 3){throw 'next generation did not rearm'}
+$script:accepted=$true
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 4 -or $p.action -ne 'COMMAND_COMPLETE'){throw 'scanner stop signal ignored'}
+$script:accepted=$false
 $script:generating=0
 $p=Invoke-FollowPass $p.hwnd
-if($p.active -or $script:actions -ne 3){throw 'final pass missing'}
-$p=Invoke-FollowPass ([IntPtr]::Zero)
-if($script:actions -ne 4){throw 'visible bottom arrow was ignored without stop control'}
-$script:arrow=0
-$script:followUntil=[DateTime]::MinValue
-$p=Invoke-FollowPass ([IntPtr]::Zero)
-if($script:actions -ne 4){throw 'idle chat without arrow scrolled'}
+$script:quietUntil=[DateTime]::MinValue
+$p=Invoke-FollowPass $p.hwnd
 $script:changed=$true
-$p=Invoke-FollowPass ([IntPtr]::Zero)
-if($script:actions -ne 5){throw 'streaming text without controls was ignored'}
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 5){throw 'append-only generation fallback did not rearm'}
 $script:changed=$false
-$p=Invoke-FollowPass ([IntPtr]::Zero)
-if($script:actions -ne 6){throw 'tail settling window was not followed'}
+$script:followUntil=[DateTime]::MinValue
+$p=Invoke-FollowPass $p.hwnd
+if($script:actions -ne 5){throw 'idle arrow prolonged follow'}
 $script:window=[IntPtr]::Zero
 $p=Invoke-FollowPass ([IntPtr]42)
-if($script:actions -ne 6){throw 'background app scrolled'}
+if($script:actions -ne 5){throw 'background app scrolled'}
 $script:window=[IntPtr]42
 $script:generating=1
 $p=Invoke-FollowPass ([IntPtr]::Zero) -Inspect
-if($script:actions -ne 6 -or -not $p.active){throw 'probe was not read-only'}
+if($script:actions -ne 5 -or -not $p.active){throw 'probe was not read-only'}
+if((Get-AppendedTranscriptText 'old' 'old plus') -cne ' plus'){throw 'append missing'}
+if((Get-AppendedTranscriptText 'old' 'different document') -cne ''){throw 'navigation mistaken for generation'}
+$anchor='abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!?'
+if((Get-AppendedTranscriptText ('old'+$anchor) ($anchor+' new')) -cne ' new'){throw 'sliding tail append missing'}
 'SCROLL_STATE_MACHINE=PASS'
 """.replace("__FOLLOW__", str(FOLLOW).replace("'", "''"))
         result = subprocess.run([PS, "-NoProfile", "-NonInteractive", "-Command", code],

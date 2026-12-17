@@ -72,7 +72,7 @@ def configuration() -> dict:
     if not CONFIG.exists():
         # The operator explicitly requested persistent native arming.
         write_json(CONFIG, {"version": 1, "armed": True, "off": False,
-                            "auto_send": False, "auto_read": True,
+                            "auto_send": False, "auto_read": True, "smart_scroll": True,
                             "trust_visible_desktop_packets": True})
     data = json.loads(CONFIG.read_text(encoding="utf-8"))
     # Add the HUD policy flag without invalidating an existing native install.
@@ -83,6 +83,7 @@ def configuration() -> dict:
             or type(data.get("off")) is not bool
             or type(data.get("auto_send")) is not bool
             or type(data.get("auto_read", True)) is not bool
+            or type(data.get("smart_scroll", True)) is not bool
             or data.get("trust_visible_desktop_packets") is not True):
         raise RuntimeError("DESKTOP_CONFIG_INVALID")
     return data
@@ -104,6 +105,10 @@ def update_control(command: str) -> dict:
         control["auto_read"] = True
     elif command == "auto-read-off":
         control["auto_read"] = False
+    elif command == "smart-scroll-on":
+        control["smart_scroll"] = True
+    elif command == "smart-scroll-off":
+        control["smart_scroll"] = False
     else:
         raise ValueError(command)
     write_json(CONFIG, control)
@@ -272,6 +277,7 @@ def get_status() -> dict:
         "native_off": cfg["off"],
         "auto_send": cfg["auto_send"],
         "auto_read": cfg.get("auto_read", True),
+        "smart_scroll": cfg.get("smart_scroll", True),
         "runner_source_sha256": live.get("runner_source_sha256"),
         "last_read_scan_ms": live.get("last_read_scan_ms"),
         "pid": live.get("pid"),
@@ -401,7 +407,10 @@ def process_packet(packet: str, state: wr.State):
     # restart never reruns actions that were already reserved.
     state.reserve(action)
     note("NATIVE_ACTION_EXECUTE=" + action.id, "SHELL=" + action.shell)
-    status_update(phase="EXECUTING", last_action=action.id)
+    # A fresh reserved command ends the current scroll-follow session.
+    # Separate token cannot be overwritten by another delivery's HUD ID.
+    status_update(phase="EXECUTING", last_action=action.id,
+                  scroll_command_token=uuid.uuid4().hex)
     result = execute_with_stop(action)
     saved_path = wr.save_full_result(state, result)
     presented = wr.present_result(action, result, saved_path)
@@ -1338,7 +1347,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", default="run",
                         choices=("run", "arm", "stop", "off", "restart", "kill",
-                                 "auto-send-on", "auto-send-off", "auto-read-on", "auto-read-off", "abort-delivery",
+                                 "auto-send-on", "auto-send-off", "auto-read-on", "auto-read-off",
+                                 "smart-scroll-on", "smart-scroll-off", "abort-delivery",
                                  "clear-pending-deliveries",
                                  "hud-mode", "status", "check-running", "retry-delivery", "force-delivery",
                                  "acknowledge-receipt", "queue-confirmed-receipt",
