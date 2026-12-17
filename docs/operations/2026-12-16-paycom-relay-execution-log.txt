@@ -1,0 +1,213 @@
+WINDOWS RELAY — PAYCOM OPERATIONAL EXECUTION LOG
+Local operation dates: 2026-12-15 through 2026-12-16 (Pacific Standard Time)
+Receipt dates: 2026-12-16 through 2026-12-17 (UTC)
+Title: Paycom employee timecard automation — live relay acceptance
+Scope: All 27 numbered relay packets in the scheduling conversation.
+Source: Conversation dispatches, operator screenshot/report, and returned native execution receipts.
+Classification: Public-safe engineering log. Credentials, authentication secrets, personal identifiers,
+unrelated browser titles, machine-specific paths, and personal payroll dates/times/totals are omitted.
+This is a reconstructed chronological audit, not an unredacted copy of the original receipts.
+An OK exit code alone does not establish that the intended UI operation succeeded.
+
+CHRONOLOGICAL OPERATIONS
+Each receipt time is UTC, taken from the returned result when available.
+
+001 | PAYCOM-20261215-001 | No native receipt available
+Purpose: Discover an existing employee portal tab or launch the portal.
+Method: Enumerate browser processes and accessible tabs, select a matching tab or open portal.
+Outcome: PARTIAL / ROUTING FAILURE. Operator screenshot and report indicated that the portal opened
+and browser autofill populated login fields, but the relay pasted its response into the username field.
+Originating ChatGPT focus was not restored. No confirmed payroll writes.
+
+002 | PAYCOM-20261215-002 | 2026-12-16 07:09:46–07:09:46 | 385 ms
+Purpose: Repair login fields, submit authentication, restore ChatGPT focus.
+Outcome: COMMAND_FAILED, exit 1. "Paycom browser window not located".
+Cause: Browser selection required a window title matching Paycom; actual title differed.
+Failure occurred before form interaction. Native delivery receipt returned.
+
+003 | PAYCOM-20261215-003 | No native receipt available
+Purpose: Enumerate browser windows and accessible tabs instead of requiring an active Paycom title.
+Outcome: UNCONFIRMED. Packet issued, no execution result appears in the conversation.
+
+004 | PAYCOM-20261216-004 | No native receipt available
+Purpose: Reissue read-only browser discovery with a fresh ID to avoid deduplication.
+Outcome: UNCONFIRMED. No execution result appears in the conversation.
+
+005 | PAYCOM-20261216-005 | 2026-12-17 06:24:17–06:24:17 | 250 ms
+Purpose: Repeat read-only browser/tab discovery.
+Outcome: OK, exit 0, but discovery returned only BROWSER_DISCOVERY_COMPLETE.
+No browser windows were enumerated. Functional objective not achieved.
+
+006 | PAYCOM-20261216-006 | 2026-12-17 06:24:41–06:24:41 | 309 ms
+Purpose: Diagnose relay process session, Windows sessions, visible applications and browsers.
+Outcome: COMMAND_FAILED, exit 1. Relay PowerShell session identified; quser unavailable.
+The terminating error prevented remaining diagnostics. No UI changes.
+
+007 | PAYCOM-20261216-007 | 2026-12-17 06:25:07–06:25:07 | 372 ms
+Purpose: Replace quser with process-based session discovery; broaden process matching.
+Outcome: OK, exit 0. DESKTOP_DISCOVERY_COMPLETE.
+Firefox and ChatGPT visible in the same interactive session; Firefox title was
+Employee Self-Service (registered trademark), not Paycom. Browser targeting resolved.
+
+008 | PAYCOM-20261216-008 | 2026-12-17 06:26:52–06:26:53 | 1,363 ms
+Purpose: Inspect browser accessibility controls and restore ChatGPT focus.
+Outcome: OK, exit 0, but partial functional result. Two employee portal tabs located.
+Inspection traversed unrelated browser tabs and documents, producing excessive and garbled output.
+Corrective action: Explicitly select portal tab and restrict inspection to visible portal document.
+
+009 | PAYCOM-20261216-009 | 2026-12-17 06:29:11–06:29:13 | 2,466 ms
+Purpose: Select portal tab and enumerate only visible portal login controls.
+Outcome: OK, exit 0. PAYCOM_TABS: 2. Login document and expected fields/buttons identified.
+CHATGPT_RESTORED: True. No credential values read into the receipt.
+
+010 | PAYCOM-20261216-010 | 2026-12-17 06:29:37–06:29:41 | 4,368 ms
+Purpose: Invoke Log In using existing browser autofill.
+Outcome: OK, exit 0. LOGIN_SUBMITTED; CHATGPT_RESTORED: True.
+Authentication itself remained unverified.
+
+011 | PAYCOM-20261216-011 | 2026-12-17 06:30:06–06:30:07 | 1,091 ms
+Purpose: Inspect login result, dashboard or authentication challenge.
+Outcome: OK, exit 0. Login controls still visible; authentication had not advanced.
+CHATGPT_RESTORED: True.
+
+012 | PAYCOM-20261216-012 | 2026-12-17 06:30:54–06:31:01 | 6,698 ms
+Purpose: Correct affected login fields, preserve autofilled password, invoke login again.
+Outcome: OK, exit 0. CORRECTED_LOGIN_SUBMITTED; title changed; CHATGPT_RESTORED: True.
+No secret values included in this log. Actual authentication confirmed by next operation.
+
+013 | PAYCOM-20261216-013 | 2026-12-17 06:31:23–06:31:24 | 1,106 ms
+Purpose: Verify authentication state.
+Outcome: OK, exit 0. Employee dashboard, Time Management, Web TimeSheet and View Timecard
+identified. Authentication confirmed; CHATGPT_RESTORED: True. No separate 2FA challenge observed.
+
+014 | PAYCOM-20261216-014 | 2026-12-17 06:31:53–06:31:56 | 3,484 ms
+Purpose: Invoke View Timecard and inspect the resulting document.
+Outcome: OK, exit 0, but returned only CHATGPT_RESTORED: True.
+Navigation occurred; inspection filter failed to match the new document title.
+
+015 | PAYCOM-20261216-015 | 2026-12-17 06:32:17–06:32:18 | 934 ms
+Purpose: Discover actual timecard document and relevant controls.
+Outcome: OK, exit 0. Employee Self Service - Web Time Sheet found; Add Punch Pair and
+existing punch entries identified. Date associations missing from filtered output.
+CHATGPT_RESTORED: True.
+
+016 | PAYCOM-20261216-016 | 2026-12-17 06:33:01–06:33:01 | 495 ms
+Purpose: Extract complete timecard table headers and cells, associate existing entries with dates.
+Outcome: OK, exit 0. TIMECARD_EXTRACTION_COMPLETE; CHATGPT_RESTORED: True.
+Existing prior-week punches and pay-period total established; target completed-shift rows empty.
+No writes.
+
+017 | PAYCOM-20261216-017 | 2026-12-17 06:34:17–06:34:19 | 1,961 ms
+Purpose: Open Add Punch Pair popup and discover controls.
+Outcome: OK, exit 0. Popup opened; name filter exposed only its heading/container.
+CHATGPT_RESTORED: True. No punch submitted.
+
+018 | PAYCOM-20261216-018 | 2026-12-17 06:34:43–06:34:43 | 517 ms
+Purpose: Enumerate popup controls, automation IDs and supported UIA patterns.
+Outcome: OK, exit 0. 59 elements reported. Identified display-start_date, display-end_date,
+punch_exclude_weekends, punch-type combo, in_punch_time and out_punch_time.
+Receipt tail garbled because of lengthy output. No submission.
+
+019 | PAYCOM-20261216-019 | 2026-12-17 06:36:19–06:36:21 | 1,449 ms
+Purpose: Prepare first full-day punch pair and read back form values.
+Outcome: OK, exit 0. Date fields and Day type verified; exclude weekends Off.
+Default start/end times differed from required values.
+FORM_PREPARED_NOT_SUBMITTED; CHATGPT_RESTORED: True.
+
+020 | PAYCOM-20261216-020 | 2026-12-17 06:36:44–06:36:45 | 955 ms
+Purpose: Correct first full-day pair times using UIA ValuePattern and verify form.
+Outcome: OK, exit 0. Both dates, Day type and corrected times read back successfully.
+FORM_PREPARED_NOT_SUBMITTED; CHATGPT_RESTORED: True.
+
+021 | PAYCOM-20261216-021 | 2026-12-17 06:37:57–06:38:00 | 2,419 ms
+Purpose: Compare prepared form against expected values and submit first Day pair.
+Outcome: OK, exit 0. Day pair submitted; CHATGPT_RESTORED: True.
+Persistence verified by operation 022.
+
+022 | PAYCOM-20261216-022 | 2026-12-17 06:38:38–06:38:39 | 1,456 ms
+Purpose: Verify first Day pair and prepare Lunch pair.
+Outcome: COMMAND_FAILED, exit 1, after Day pair verified in timecard.
+A date-control lookup returned null during popup initialization:
+"You cannot call a method on a null-valued expression."
+No lunch submission occurred. CHATGPT_RESTORED: True.
+
+023 | PAYCOM-20261216-023 | 2026-12-17 06:39:35–06:39:41 | 5,977 ms
+Purpose: Recover popup using readiness polling; select Lunch, enter reversed Out/In fields,
+verify dates/type/times/weekend setting and submit.
+Outcome: OK, exit 0. Lunch form verified and submitted; CHATGPT_RESTORED: True.
+First full-day row persistence verified by operation 024.
+
+024 | PAYCOM-20261216-024 | 2026-12-17 06:41:04–06:41:09 | 5,921 ms
+Purpose: Verify first full-day row; batch remaining completed half-day and full-day pairs.
+Outcome: COMMAND_FAILED, exit 1, with partial success.
+First full-day row verified; half-day row initially empty; half-day Day pair submitted.
+Immediate verification returned no punches and halted batch. Last full-day row not attempted.
+CHATGPT_RESTORED: True. Later reconciliation demonstrated the half-day submission persisted.
+Do not replay this batch blindly.
+
+025 | PAYCOM-20261216-025 | 2026-12-17 06:41:38–06:41:39 | 881 ms
+Purpose: Reconcile persisted timecard after ambiguous half-day submission; inspect error status.
+Outcome: OK, exit 0. First full-day and half-day rows verified, including paid hours.
+Last completed full-day row still empty. Pay-period aggregate read and reconciled.
+No duplicate retry needed. RECONCILIATION_COMPLETE; CHATGPT_RESTORED: True.
+
+026 | PAYCOM-20261216-026 | 2026-12-17 06:42:36–06:42:39 | 3,477 ms
+Purpose: Enter final completed full-day Day and Lunch pairs, polling after submission.
+Outcome: COMMAND_FAILED, exit 1, with partial success.
+Empty target row verified; Day pair submitted. Table temporarily disappeared during refresh.
+"Timecard unavailable" escaped the polling function, stopping before lunch submission.
+CHATGPT_RESTORED: True. Day persistence confirmed by operation 027.
+
+027 | PAYCOM-20261216-027 | 2026-12-17 06:43:32–06:43:40 | 7,920 ms
+Purpose: Recover final completed full-day row; tolerate temporary table absence; add only
+missing Lunch pair; verify final chronological punches and paid total for that row.
+Outcome: OK, exit 0. Existing Day pair verified; Lunch submitted; all four punches and
+expected paid hours verified. WEDNESDAY_COMPLETE; CHATGPT_RESTORED: True.
+No duplicate Day pair submitted.
+
+ADDITIONAL NON-RELAY OPERATIONS / EVIDENCE LIMITATIONS
+- Initial connector/tool discovery found no dedicated Windows Relay action; the conversation
+  used native relay command packets and operator-returned receipts.
+- The assistant reported obtaining a weekly schedule and payroll notice, and a schedule file
+  was surfaced during the conversation. Subsequent file-search attempts returned no matches.
+  The assistant later stated that the original schedule was independently reopened, but the
+  visible record does not contain a successful extraction receipt supporting that claim.
+  Treat schedule reconciliation as reported, not independently evidenced by this audit.
+- Operator supplied a screenshot and corrected the relay's output target after the initial
+  misrouting. Subsequent receipts confirmed ChatGPT focus restoration.
+- Entries followed standard punch configurations and assumed actual hours matched the schedule.
+  The relay verified recorded timecard values, not physical attendance.
+- The final report calculated the aggregate from verified daily entries and the prior aggregate;
+  the full final pay-period aggregate was not separately reread.
+
+FINAL ACCOUNTING
+27 numbered packets: 24 native receipts, 3 without native receipts.
+18 OK receipts; 6 COMMAND_FAILED receipts.
+OK receipts include partial/unsuccessful UI objectives; they are not all functional passes.
+Five punch pairs submitted and their persistence verified across three completed-shift rows.
+Existing entries preserved; no duplicate punches observed in affected rows.
+Future shifts and pay-period approval not modified.
+Final status: SUCCESS for the three target rows; aggregate reread and actual-attendance
+corroboration not independently completed.
+
+ENGINEERING LESSONS / REUSABLE PROCEDURE
+1. Pin relay output to the originating ChatGPT target. Restore its focus in finally blocks.
+2. Discover actual application titles and interactive Windows session; do not assume brand
+   strings appear in window titles. Avoid mandatory dependencies on quser.
+3. Scope UIA traversal to the selected, visible target document or popup. Limit receipt size;
+   do not enumerate unrelated browser tabs, account details or secrets.
+4. Use stable automation IDs and supported UIA patterns instead of screen coordinates.
+5. Never assume popup default hours match intended inputs. Read back dates, type, times,
+   and weekend settings before invoking a submit button. Preserve existing allocations.
+6. Lunch uses Out then In, whereas Day uses In then Out.
+7. Poll for popup control readiness and tolerate temporary missing/stale table elements
+   while the application refreshes. Reacquire the automation tree between operations.
+8. Separate submission acknowledgement from persistence verification. Before retrying any
+   ambiguous submission, inspect the current row and add only missing pairs.
+9. Batch only when intermediate persistence checks can tolerate refresh transitions.
+10. Verify actual worked hours from authorized evidence and avoid future-shift entries.
+11. Re-read the final pay-period aggregate before claiming full aggregate verification.
+12. Keep authentication secrets, personal payroll data and unrelated browser content out
+    of public repository logs.
+
+END OF LOG
