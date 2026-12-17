@@ -310,3 +310,8 @@ Purpose: Navigate back from the rejection screen, poll for the actual login form
 Outcome: OK, exit 0. Back navigation succeeded; login form returned. Required controls identified by stable automation IDs txtlogin, txtpass and userpinid. LOGIN_FORM_READY; CHATGPT_RESTORED: True. No authentication submission or payroll writes.
 035 | PAYCOM-20261216-035 | Dispatch prepared; receipt pending
 Purpose: Use the newly identified stable login-control IDs to correct the authorized username and identification suffix, preserve the browser-autofilled password, submit once, and inspect authentication status. Do not expose field values in output. If rejected or challenged, report the actual state and do not repeatedly submit. No payroll writes. Public log omits secret values.
+
+035 | PAYCOM-20261216-035 | 2026-12-17 07:28:25–07:28:33 UTC | 8,192 ms
+Outcome: OK, exit 0. Corrected login submitted; Web TimeSheet dashboard text detected, consistent with successful authentication. CHATGPT_RESTORED: True. No payroll writes. Timecard and aggregate still require direct verification.
+036 | PAYCOM-20261216-036 | Dispatch prepared; receipt pending
+Purpose: Navigate from the recovered dashboard to the timecard using the existing View Timecard link, poll for the actual table rather than assuming a document title, and extract target rows and aggregate. Read-only; no approval or additional punches. Restore ChatGPT focus. Remaining scheduled shifts have not yet occurred.
