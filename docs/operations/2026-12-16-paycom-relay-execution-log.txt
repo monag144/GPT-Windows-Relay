@@ -285,3 +285,8 @@ Purpose: Discover only employee-portal/timecard tabs, select the appropriate exi
 Outcome: OK, exit 0. Two portal tabs found. Selected tab displayed Log In, not the authenticated dashboard/timecard. CHATGPT_RESTORED: True. No punches modified; aggregate still unverified. Existing session may have expired, or the selected tab may be unauthenticated while another tab remains available.
 030 | PAYCOM-20261216-030 | Dispatch prepared; receipt pending
 Purpose: Inspect the two matching portal tabs separately for an existing authenticated dashboard/timecard, using document-scoped controls. Prefer an existing session; if neither tab is authenticated, report authentication required without resubmitting credentials. If a dashboard is found, open View Timecard and read the aggregate. No payroll writes or approval. Restore ChatGPT focus.
+
+030 | PAYCOM-20261216-030 | 2026-12-17 07:24:12–07:24:16 UTC | 4,612 ms
+Outcome: OK, exit 0. Both portal tabs displayed the unauthenticated login page. AUTHENTICATION_REQUIRED; CHATGPT_RESTORED: True. No payroll writes; aggregate remains unread. Existing authenticated session is unavailable in either inspected tab.
+031 | PAYCOM-20261216-031 | Dispatch prepared; receipt pending
+Purpose: Restore authentication through the existing browser and previously authorized login procedure, retaining the browser-autofilled password. Submit at most once; inspect resulting state without reading credential values into output. No payroll writes. If a separate authentication challenge occurs, report the blocker. The remaining scheduled shifts have not yet occurred.
