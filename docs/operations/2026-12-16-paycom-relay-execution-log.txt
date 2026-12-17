@@ -274,3 +274,9 @@ Local date: 2026-12-16; continuation began 23:04 PST (2026-12-17 07:04 UTC).
 - Located original legacy .xls schedule in conversation attachment storage. Workbook import failed (FileContainsCorruptedData; legacy format unsupported by attempted XLSX reader). Direct Files read returned no readable content. Schedule content has not been independently re-extracted in this continuation.
 - PAYCOM-20261216-028: Read-only native relay packet prepared for live timecard reconciliation, aggregate verification and targeted local schedule-file discovery. No new punches or pay-period approval requested by this packet. Receipt pending.
 - Mission remains OPEN: future work cannot be verified as completed, and the live aggregate must be independently read. Public-safe logging continues; no personal payroll figures or credentials published.
+
+028 | PAYCOM-20261216-028 | 2026-12-17 07:22:19–07:22:20 UTC | 341 ms
+Outcome: OK, exit 0; functional reconciliation unsuccessful. Local time confirmed 23:22 PST on the preceding calendar date. No authenticated timecard window matched the title filter; targeted schedule search returned no matches in the three inspected folders. CHATGPT_RESTORED: True. No punches modified. The remaining scheduled shifts were still in the future.
+The original legacy spreadsheet attachment is present in conversation storage, but no successful parsed extraction was obtained. No claim of independent schedule verification is made.
+029 | PAYCOM-20261216-029 | Dispatch prepared; receipt pending
+Purpose: Discover only employee-portal/timecard tabs, select the appropriate existing tab and inspect the visible target document for authentication or current timecard status. Read the aggregate if available; do not modify punches or approve the timecard. Restore ChatGPT focus. This addresses the restrictive active-window title filter in 028.
