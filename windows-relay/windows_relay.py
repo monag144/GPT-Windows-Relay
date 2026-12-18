@@ -344,6 +344,8 @@ class State:
     def reserve(self,a:Action):
         with self.lock:
             existing=self.data['processed'].get(a.id)
+            if existing is None:
+                existing=self.data.get('outbound_deliveries',{}).get(a.id)
             if isinstance(existing,dict):
                 if existing.get('payload_hash')!=a.hash: raise RelayError('ID_COLLISION')
                 raise RelayError('ACTION_ALREADY_CLAIMED')
@@ -466,7 +468,7 @@ class State:
                 delivery.pop('submitting_at',None)
             self._mutate_and_save(mutate)
 
-    def reconcile_outbound_receipt(self,aid:str,receipt:str):
+    def reconcile_outbound_receipt(self,aid:str,receipt:str,*,observed=False):
         """Record an operator-confirmed ChatGPT receipt without resending.
 
         Callers must verify the saved native outbox frame/receipt and ensure
@@ -480,6 +482,10 @@ class State:
             delivery=self.data.get('outbound_deliveries',{}).get(aid)
             processed=self.data.get('processed',{}).get(aid)
             if not isinstance(delivery,dict): raise RelayError('outbound delivery unavailable')
+            if observed and delivery.get('phase')!='SUBMIT_UNCERTAIN':
+                raise RelayError('stale watchdog observation')
+            if observed and processed is None:
+                processed=delivery  # Execution cache can age out before the durable outbox.
             if not isinstance(processed,dict) or not processed.get('saved_result_path'):
                 raise RelayError('saved execution result required for reconciliation')
             if delivery.get('phase')=='SUBMITTED':
@@ -494,7 +500,8 @@ class State:
                 delivery['updated_at']=timestamp
                 delivery['reconciled_at']=timestamp
                 delivery['reconciled_receipt']=receipt
-                delivery['reconciliation_evidence']='OPERATOR_CONFIRMED_CHATGPT_CONVERSATION_RECEIPT'
+                delivery['reconciliation_evidence']=('UIA_INDEPENDENT_COMPLETE_FRAME' if observed else
+                                                       'OPERATOR_CONFIRMED_CHATGPT_CONVERSATION_RECEIPT')
             self._mutate_and_save(mutate)
             return copy.deepcopy(delivery)
 

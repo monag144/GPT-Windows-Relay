@@ -590,7 +590,7 @@ function Assert-RunnerAllowed {
 }
 
 
-function Test-ConversationReceiptNotComposer($target,[string]$marker){
+function Test-ConversationReceiptNotComposer($target,[string]$marker,[switch]$RequireFrame){
     # A chat's writable composer can itself be ControlType.Document. Never
     # mistake its own draft for an already posted conversation message.
     $nodes=$target.window.FindAll(
@@ -620,9 +620,20 @@ function Test-ConversationReceiptNotComposer($target,[string]$marker){
             if(-not $node.TryGetCurrentPattern(
                 [System.Windows.Automation.TextPattern]::Pattern,[ref]$t)){continue}
             if($null -ne $t.DocumentRange.FindText($marker,$false,$false)){
-                return $true
+                if(-not $RequireFrame){return $true}
+                # Require a separate read-only surface, never an aggregate editor.
+                $readOnly=$t.DocumentRange.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute)
+                if($readOnly -isnot [bool] -or -not $readOnly){continue}
+                $text=[string]$t.DocumentRange.GetText(-1)
+                $expected=ConvertTo-CourierFrameComparison $script:wire
+                if([string]::IsNullOrEmpty($expected)){continue}
+                foreach($m in [regex]::Matches($text,'(?s)\[GPT_WINDOWS_RESULT\].*?\[/GPT_WINDOWS_RESULT\]')){
+                    if($m.Value.Contains($marker) -and
+                       (Get-CourierOwnedFrame $m.Value $NativeActionId $marker) -and
+                       (ConvertTo-CourierFrameComparison $m.Value) -ceq $expected){return $true}
+                }
             }
-        }catch{}
+        }catch{if($RequireFrame){$script:receiptReadError=$_.Exception.GetType().Name}}
     }
     return $false
 }
@@ -986,6 +997,8 @@ function Inspect-PendingChatDraft([string]$marker){
                     hwnd=$hwnd.ToInt64();foreground=([CourierForegroundInput]::GetForegroundWindow() -eq $hwnd);
                     composer_focused=[bool]$node.Current.HasKeyboardFocus;
                     send_enabled=($null -ne $send);send_invoke=$invokable;reads=$reads
+                    posted_frame=(Test-ConversationReceiptNotComposer $candidate $marker -RequireFrame)
+                    read_error=$script:receiptReadError
                 }
             }
         }catch{}
@@ -1543,19 +1556,36 @@ try{
     Write-Output 'UIA_GUARDED_SEND_BUTTON_CLICK_COMPLETED'
     Write-Output 'SENDER_STAGE=CLICK_COMPLETED'
     $confirmed=$false
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $observation='NO_SAMPLE'
+    $errors=0
+    $category='NONE'
     for($i=0;$i -lt 50;$i++){
         Start-Sleep -Milliseconds 200
         try{
             # Conversation documents may include an UNSENT composer.
             # Confirm the draft marker disappeared before marking submitted.
-            if(Test-EditorContainsMarker $target $NativeReceiptMarker){continue}
-            if((Test-TranscriptMarker $target $NativeReceiptMarker) -and
-               $null -eq (Find-SendButton $target)){
+            if(Test-EditorContainsMarker $target $NativeReceiptMarker){
+                $observation='DRAFT_MARKER_PRESENT'
+                continue
+            }
+            $observation='TRANSCRIPT_NOT_VERIFIED'
+            if(Test-TranscriptMarker $target $NativeReceiptMarker){
+                if($null -ne (Find-SendButton $target)){
+                    $observation='SEND_STILL_VISIBLE'
+                    continue
+                }
+                $observation='CONFIRMED'
                 $confirmed=$true
                 break
             }
-        }catch{}
+        }catch{
+            $errors++
+            $category=$_.Exception.GetType().Name
+            $observation='READ_EXCEPTION'
+        }
     }
+    Write-Output ("POST_CLICK=$observation,$errors,$category,"+$timer.ElapsedMilliseconds)
     if($confirmed){
         Write-Output 'SENDER_STAGE=CONFIRMED_IN_CONVERSATION'
         Write-Output 'RESULT=HEARTBEAT_SUBMITTED'
@@ -1597,6 +1627,18 @@ try{
         }
         Write-Output 'RESULT=HEARTBEAT_FAILED_NO_CONFIRMED_DELIVERY'
         exit 1
+    }
+    # No activation began. Only a complete matching chat draft may enter send-only recovery.
+    if($isChatComposer -and -not $SubmitExistingOnly -and -not $submitStarted){
+        try{
+            if((Test-ChatGPTSubmissionTarget $target) -and
+               (Test-ExactOwnDraft $target $NativeReceiptMarker) -and
+               $script:exactDraftState -ceq 'MATCH'){
+                Write-Output 'SENDER_STAGE=VERIFIED_DRAFT_BEFORE_CLICK'
+                Write-Output 'RESULT=CHAT_SEND_PENDING'
+                exit 0
+            }
+        }catch{}
     }
     # Input may be partially visible; never automatically replay this frame.
     Write-Output 'RESULT=FOREGROUND_INSERTION_UNCERTAIN_NO_RETRY'

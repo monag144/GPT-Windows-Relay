@@ -397,7 +397,7 @@ def execute_with_stop(action: wr.Action) -> dict:
 
 def process_packet(packet: str, state: wr.State):
     action = wr.extract(packet)
-    if state.lookup(action.id):
+    if state.lookup(action.id) or state.outbound_lookup(action.id):
         note("NATIVE_ACTION_DUPLICATE_SUPPRESSED=" + action.id)
         return
     if stop_requested():
@@ -823,6 +823,10 @@ def deliver(state: wr.State, aid: str):
                 stage_label = line.partition("=")[2]
                 if re.fullmatch(r"[A-Z_]{1,60}", stage_label):
                     stage = stage_label
+            elif re.fullmatch(r"POST_CLICK=[A-Z_]+,[0-9]+,[a-zA-Z0-9_]+,[0-9]+",line):
+                observation, errors, category, elapsed = line.partition("=")[2].split(",")
+                delivery_event(aid, "POST_CLICK", observation=observation, errors=errors,
+                               category=category, elapsed_ms=elapsed)
             elif line.startswith("UIA_GUARDED_SEND_BUTTON_CLICK_BEGIN"):
                 stage = "CLICK_BEGIN"
             elif line.startswith("UIA_GUARDED_SEND_BUTTON_CLICK_COMPLETED"):
@@ -901,6 +905,7 @@ def deliver(state: wr.State, aid: str):
                       delivery_blocked=not (completed or recoverable),
                       last_delivery_stage=stage,
                       last_delivery_error=(None if completed or recoverable else error_code))
+    delivery_event(aid, "DELIVERY", phase=phase, stage=stage)
     note("NATIVE_DELIVERY_PHASE=" + phase, "ID=" + aid)
 
 
@@ -955,6 +960,8 @@ def recover_submit_only(state: wr.State, aid: str, *, manual=False):
     phase = "SUBMITTED" if submitted else "SUBMIT_UNCERTAIN"
     state.finish_submit_only_retry(aid, phase, no_target=no_target, stage=stage,
                                   restore_ready=restore_ready)
+    delivery_event(aid, "SEND_ONLY", manual=manual, stage=stage,
+                   phase=(state.outbound_lookup(aid) or {}).get("phase"))
     if restore_ready:
         state.record_outbound_sender_diagnostic(aid, stage, "")
         status_update(phase="AWAITING_TEXT_FIELD", last_action=aid,
@@ -991,6 +998,106 @@ def recover_submit_only(state: wr.State, aid: str, *, manual=False):
 
 
 QUEUE_PHASES = {"READY", "PRE_SUBMIT_FAILED", "SEND_PENDING", "SUBMIT_UNCERTAIN"}
+
+
+def delivery_event(aid, event, **facts):
+    """Local metadata only. A diagnostic failure must not change sender outcomes."""
+    try:
+        folder = HOME / "delivery-incidents"
+        folder.mkdir(exist_ok=True, parents=True)
+        with (folder / (utc()[:10]+".jsonl")).open("a", encoding="utf-8") as log:
+            log.write(json.dumps(dict(at=utc(), action=aid, event=event, **facts))+"\n")
+    except OSError as exc:
+        note("DELIVERY_EVENT_WRITE_FAILED", type(exc).__name__)
+
+
+def inspect_receipt(aid):
+    path = OUTBOX / (wr.safe_result_filename(aid).removesuffix(".json") + ".txt")
+    wire = path.read_text(encoding="utf-8")
+    marker = json.loads(wire[len(wr.RO):wire.rindex(wr.RC)])["native_delivery_receipt"]
+    _verify_saved_receipt_binding(aid, marker)
+    result = subprocess.run(
+        [shutil.which("powershell.exe") or "powershell.exe", "-NoProfile",
+         "-ExecutionPolicy", "Bypass", "-STA", "-File", str(FOREGROUND_SENDER),
+         "-NativeResultPath", str(path), "-NativeActionId", aid,
+         "-NativeReceiptMarker", marker, "-InspectPendingDraft"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
+    report = json.loads(result.stdout)
+    if report.get("action") != aid:
+        raise ValueError("wrong observation")
+    editors = report["composers"]
+    for editor in editors:
+        if any(r.get("receipt") for r in editor["reads"]):
+            return marker, "DRAFT_RETAINED"
+    for editor in editors:
+        if (editor.get("posted_frame") is True and editor["reads"]
+                and all(r.get("receipt") is False for r in editor["reads"])):
+            return marker, "POSTED_FRAME"
+    return marker, "UNVERIFIED" if editors else "NO_COMPOSER"
+
+
+class DeliveryWatchdog:
+    """Probe off the scanner thread. Apply results only on the idle journal owner."""
+    def __init__(self):
+        self.next_tick = 0
+        self.due = {}
+        self.job = None
+        self.observation = None
+        self.alerted = set()
+
+    def observe(self, aid, version):
+        try:
+            marker, finding = inspect_receipt(aid)
+        except Exception as exc:
+            marker, finding = None, type(exc).__name__
+        self.observation = aid, version, marker, finding
+
+    def poll(self, state):
+        if self.job is not None:
+            if self.job.is_alive():
+                return
+            self.job.join()
+            self.job = None
+            aid, version, marker, finding = self.observation
+            d = state.outbound_lookup(aid)
+            if d and d.get("phase") == "SUBMIT_UNCERTAIN" and queue_version(d) == version:
+                delivery_event(aid, "OBSERVED", finding=finding)
+                if finding == "POSTED_FRAME" and marker:
+                    _verify_saved_receipt_binding(aid, marker)
+                    state.reconcile_outbound_receipt(aid, marker, observed=True)
+                    delivery_event(aid, "RECONCILED")
+                    if STATUS.exists():
+                        prior = json.loads(STATUS.read_text(encoding="utf-8"))
+                        if prior.get("last_action") == aid:
+                            status_update(delivery_blocked=False, last_result="SUBMITTED",
+                                          last_delivery_stage="RECONCILED", last_delivery_error=None)
+        clock = time.monotonic()
+        if clock < self.next_tick:
+            return
+        self.next_tick = clock + 10
+        pending = queue_snapshot(state.data)
+        self.alerted.intersection_update(pending)
+        self.due = {k:v for k,v in self.due.items() if k in pending}
+        candidates = []
+        for aid,d in pending.items():
+            try:
+                age = time.time()-dt.datetime.fromisoformat(d["created_at"]).timestamp()
+            except (KeyError, ValueError, TypeError, OverflowError):
+                age = 300
+            if age >= 300 and aid not in self.alerted:
+                delivery_event(aid, "FIVE_MINUTE_SNAPSHOT", phase=d["phase"],
+                               attempts=d.get("attempt_count"), stage=d.get("last_sender_stage"),
+                               error=d.get("last_sender_error"))
+                self.alerted.add(aid)
+            if d["phase"] == "SUBMIT_UNCERTAIN" and self.due.get(aid,0) <= clock:
+                candidates.append((self.due.get(aid,0), aid, age))
+        if candidates:
+            _,aid,age = min(candidates)
+            self.due[aid] = clock + (300 if age >= 300 else 30 if age >= 60 else 10)
+            self.job = threading.Thread(target=self.observe, args=(aid,queue_version(pending[aid])),
+                                        name="receipt-observer", daemon=True)
+            self.job.start()
 
 
 def queue_snapshot(data):
@@ -1217,6 +1324,7 @@ def runner():
         baseline_ready = False
         next_foreground_probe = 0.0
         deferred_foreground_hwnd = None
+        watchdog = DeliveryWatchdog()
         next_submit_only_probe = 0.0
         delivery_job = None
         delivery_job_kind = None
@@ -1286,6 +1394,11 @@ def runner():
                 reconcile_delivery_controls(state)
                 reconcile_force_read_requests(state)
                 policy = configuration()
+                if policy["armed"] and policy.get("auto_read", True) and not stop_requested():
+                    try:
+                        watchdog.poll(state)
+                    except Exception as exc:
+                        note("RECEIPT_WATCHDOG_ERROR", type(exc).__name__)
                 manual_job = take_queue_action(state, policy)
                 if manual_job:
                     delivery_job_aid, receipt = manual_job

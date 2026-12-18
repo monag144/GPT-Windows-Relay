@@ -179,6 +179,15 @@ def native_snapshot():
                            if isinstance(item,dict) and item.get('phase')
                            in ('READY','PRE_SUBMIT_FAILED','SUBMIT_UNCERTAIN','SEND_PENDING'))
                        if isinstance(deliveries,dict) else 0)
+    attention=False
+    for item in deliveries.values() if isinstance(deliveries,dict) else ():
+        if not isinstance(item,dict) or item.get('phase') not in native.QUEUE_PHASES:continue
+        try:age=time.time()-datetime.fromisoformat(item['created_at']).timestamp()
+        except (TypeError,KeyError,ValueError):age=60
+        if age>=60 or item.get('phase')=='PRE_SUBMIT_FAILED':attention=True
+    health=('Offline' if not live else 'Paused' if not armed or off else
+            'Attention' if attention else 'Recovering' if outstanding_count else
+            'Sending' if delivery_active else 'Healthy')
     shown_detail=detail if detail and execution_aid==aid else None
     cmd=command_preview(shown_detail.get('command') if shown_detail else '')
     exact=(('ID: '+aid+'\nRESULT: '+result+'\nSHELL: '+str(shown_detail.get('shell') or '-')+'\n\n'+str(shown_detail.get('command') or '(command not retained)'))
@@ -253,7 +262,7 @@ def native_snapshot():
         'smart_scroll':bool(report.get('smart_scroll',True)),
         'native_armed':armed, 'native_off':off, 'native_phase':phase,
         'native_delivery_phase':delivery_phase,
-        'outbound_unresolved_count':outstanding_count,
+        'outbound_unresolved_count':outstanding_count,'delivery_health':health,
     }
 
 def remember_external_foreground(last: dict) -> None:
@@ -662,6 +671,8 @@ def run_ui():
     owner_lock_btn.pack(side="right",padx=(0,5))
     min_btn=tk.Button(top,text="—",font=("Segoe UI",9,"bold"),bg=PANEL,fg=MUTED,activebackground="#303134",activeforeground=FG,bd=0,highlightthickness=0,padx=7,pady=0,cursor="hand2")
     min_btn.pack(side="right",padx=(0,3))
+    health_label=tk.Label(top,bg=PANEL,font=('Segoe UI',8,'bold'))
+    health_label.pack(side='right',padx=4)
     controls=tk.Frame(panel,bg=PANEL); controls.pack(fill="x",pady=(4,2))
     start_btn=tk.Button(controls,text="START",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,activebackground="#1967d2",activeforeground=FG,bd=0,highlightthickness=0,padx=8,pady=1,cursor="hand2",command=lambda:relay_control("start")); start_btn.pack(side="left",padx=(0,3))
     stop_btn=tk.Button(controls,text="STOP",font=("Segoe UI",8,"bold"),bg="#5f2120",fg=FG,activebackground="#7a2e2b",activeforeground=FG,bd=0,highlightthickness=0,padx=8,pady=1,cursor="hand2",command=lambda:relay_control("stop")); stop_btn.pack(side="left",padx=3)
@@ -1325,6 +1336,9 @@ def run_ui():
                 manual_read["reason"]=receipt.get("reason_code")
                 manual_read["since"]=time.monotonic()
         snap=snapshot()
+        health=snap.get('delivery_health','')
+        health_label.configure(text=(health+' • Queue '+str(snap.get('outbound_unresolved_count',0))) if health else '',
+                               fg=GOOD if health=='Healthy' else BAD if health=='Attention' else WARN)
         if snap.get('native_mode'):
             native_view["snap"]=snap
             if manual_read["result"] and time.monotonic()-manual_read["since"]<12:
