@@ -909,7 +909,15 @@ def deliver(state: wr.State, aid: str):
     note("NATIVE_DELIVERY_PHASE=" + phase, "ID=" + aid)
 
 
-def recover_submit_only(state: wr.State, aid: str, *, manual=False):
+def recover_submit_only(state: wr.State, aid: str):
+    """Automatic recovery is limited to drafts with no earlier Send attempt."""
+    record = state.outbound_lookup(aid)
+    if not record or record.get("phase") != "SEND_PENDING":
+        return
+    return _submit_saved_draft(state, aid, manual=False)
+
+
+def _submit_saved_draft(state: wr.State, aid: str, *, manual):
     """At most one saved-draft Send click; never retry ambiguous submissions or EXEC."""
     if stop_requested():
         return
@@ -1238,7 +1246,7 @@ def launch_delivery_job(state: wr.State, kind: str, aid: str, *, manual_receipt=
     def work():
         try:
             if manual_receipt is not None:
-                recover_submit_only(state, aid, manual=True)
+                _submit_saved_draft(state, aid, manual=True)
             elif kind == "recovery":
                 recover_submit_only(state, aid)
             else:

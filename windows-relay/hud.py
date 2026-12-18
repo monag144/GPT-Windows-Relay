@@ -852,7 +852,9 @@ def run_ui():
         details.configure(state="normal"); details.delete("1.0","end"); details.insert("1.0",value)
         details.configure(state="disabled")
 
+    queue_pane=tk.Frame(settings_frame,bg=PANEL)
     def redraw_expanded_pane():
+        queue_pane.place_forget()
         details_frame.pack_forget()
         settings_frame.pack_forget()
         if expanded:
@@ -1139,14 +1141,24 @@ def run_ui():
         if not entries:
             messagebox.showinfo("Queue","No pending result drafts." if kind=="send" else "Queue empty.",parent=root)
             return
-        dialog=tk.Toplevel(root)
-        dialog.title("Force Send" if kind=="send" else "Export queue to log & clear")
-        dialog.attributes("-topmost",True)
-        dialog.configure(bg=PANEL)
-        tk.Label(dialog,bg=PANEL,fg=FG,text="Submit one matching draft without rerunning its command."
-                 if kind=="send" else "Archive and clear all listed deliveries. Saved results and composer text stay intact.").pack(padx=12,pady=8)
-        rows=tk.Listbox(dialog,width=90,height=min(12,len(entries)),bg=PANEL,fg=FG,exportselection=False)
-        rows.pack(padx=12,fill="both",expand=True)
+        for child in queue_pane.winfo_children():child.destroy()
+        queue_pane.place(x=0,y=0,relwidth=1,relheight=1)
+        queue_pane.lift()
+        actions=tk.Frame(queue_pane,bg=PANEL)
+        actions.pack(side="bottom",fill="x",pady=4)
+        tk.Button(actions,text="Cancel",command=queue_pane.place_forget).pack(side="left")
+        tk.Label(queue_pane,bg=PANEL,fg=FG,wraplength=495,
+                 text="Select one saved draft to send. The command will not run again."
+                 if kind=="send" else "Archive and clear all listed deliveries. Saved results and composer text stay intact.").pack(pady=3)
+        table=tk.Frame(queue_pane,bg=PANEL)
+        table.pack(fill="both",expand=True)
+        rows=tk.Listbox(table,width=1,height=3,bg=PANEL,fg=FG,exportselection=False)
+        vertical=tk.Scrollbar(table,command=rows.yview)
+        horizontal=tk.Scrollbar(table,orient="horizontal",command=rows.xview)
+        rows.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
+        vertical.pack(side="right",fill="y")
+        horizontal.pack(side="bottom",fill="x")
+        rows.pack(fill="both",expand=True)
         for aid,d in entries.items():rows.insert("end",d["phase"]+"   "+aid)
         rows.selection_set(0)
         if kind=="export":rows.configure(state="disabled",disabledforeground=FG)
@@ -1156,7 +1168,7 @@ def run_ui():
                 if not rows.curselection():return
                 aid=list(entries)[rows.curselection()[0]]
                 selected={aid:entries[aid]}
-            dialog.destroy()
+            queue_pane.place_forget()
             if kind=="send" and not focus_chatgpt_for_forced_delivery():
                 messagebox.showerror("Force Send","ChatGPT unavailable.",parent=root)
                 return
@@ -1166,9 +1178,8 @@ def run_ui():
                 try:queue_feedback.put(native.request_queue_action(kind,selected))
                 except Exception as exc:queue_feedback.put({"error":str(exc)})
             threading.Thread(target=work,daemon=True).start()
-        tk.Button(dialog,text="Force Send" if kind=="send" else "Export & clear "+str(len(entries)),
-                  command=submit).pack(pady=8)
-        dialog.grab_set()
+        tk.Button(actions,text="Force Send" if kind=="send" else "Export & clear "+str(len(entries)),
+                  command=submit).pack(side="right")
     def native_action_id():
         snap=native_view.get("snap") or {}
         return str(snap.get("action") or "").removeprefix("LAST ").removeprefix("CURRENT ").strip()
