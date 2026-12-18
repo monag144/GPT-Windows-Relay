@@ -273,19 +273,20 @@ class State:
                 eligible.append((str(d.get('created_at') or ''),aid))
             return [aid for _,aid in sorted(eligible)]
 
-    def claim_submit_only_retry(self,aid:str):
+    def claim_submit_only_retry(self,aid:str,*,manual=False):
         """One durable button press allowance for SEND_PENDING, never input or EXEC."""
         with self.lock:
             old=None
             def mutate():
                 nonlocal old
                 d=self.data.get('outbound_deliveries',{}).get(aid)
-                if not isinstance(d,dict) or d.get('phase') not in {'SEND_PENDING'}:
+                if not isinstance(d,dict) or d.get('phase') not in ({'SEND_PENDING','SUBMIT_UNCERTAIN'} if manual else {'SEND_PENDING'}):
                     raise RelayError('outbound result not eligible for send-only retry')
-                if int(d.get('submit_only_attempt_count',0) or 0)>=1:
+                if not manual and int(d.get('submit_only_attempt_count',0) or 0)>=1:
                     raise RelayError('send-only retry limit reached')
                 old=d['phase']
                 d['retry_origin_phase']=old
+                if manual: d['manual_send_count']=int(d.get('manual_send_count',0))+1
                 d['submit_only_attempt_count']=1
                 d['phase']='SUBMITTING'
                 d['updated_at']=now()
@@ -306,7 +307,7 @@ class State:
                 if not isinstance(d,dict) or d.get('phase')!='SUBMITTING':
                     raise RelayError('send-only attempt not in progress')
                 origin=d.get('retry_origin_phase')
-                if origin not in {'SEND_PENDING'}:
+                if origin not in {'SEND_PENDING','SUBMIT_UNCERTAIN'}:
                     raise RelayError('send-only retry origin missing')
                 if restore_ready:
                     d['phase']='READY'
@@ -497,7 +498,7 @@ class State:
             self._mutate_and_save(mutate)
             return copy.deepcopy(delivery)
 
-    def force_clear_unresolved_deliveries(self,request_id:str,holds:dict|None=None):
+    def force_clear_unresolved_deliveries(self,request_id:str,holds:dict|None=None,*,selection=None):
         """Operator-requested terminal closure; preserve every execution/result.
 
         Active SUBMITTING and confirmed SUBMITTED/TEXT_INSERTED deliveries are
@@ -514,6 +515,7 @@ class State:
                 deliveries=self.data.setdefault('outbound_deliveries',{})
                 stamp=now()
                 for aid,delivery in deliveries.items():
+                    if selection is not None and aid not in selection: continue
                     if not isinstance(delivery,dict): continue
                     if (delivery.get('phase')=='ABORTED'
                             and delivery.get('force_clear_request_id')==request_id):

@@ -794,6 +794,15 @@ def run_ui():
                                bg="#3c4043",fg=FG,activebackground="#5f6368",
                                activeforeground=FG,bd=0,padx=9,pady=2,cursor="hand2")
     debug_routes_btn.pack(side="left")
+    queue_row=tk.Frame(settings_frame,bg=PANEL)
+    queue_row.pack(fill="x",pady=(3,0))
+    queue_buttons=[]
+    for label,kind in (("FORCE SEND","send"),("EXPORT QUEUE TO LOG & CLEAR","export")):
+        button=tk.Button(queue_row,text=label,font=("Segoe UI",8,"bold"),bg="#3c4043",
+                         fg=FG,activebackground="#5f6368",activeforeground=FG,bd=0,
+                         padx=8,pady=2,cursor="hand2",command=lambda k=kind:queue_dialog(k))
+        button.pack(side="left",padx=(0,5))
+        queue_buttons.append(button)
     debug_status=tk.Label(settings_frame,
                           text="Ctrl+C in ChatGPT/Notepad, then SEND COPIED TEXT.",
                           font=("Segoe UI",8),bg=PANEL,fg=MUTED,anchor="w",
@@ -841,7 +850,7 @@ def run_ui():
         toggle.configure(text="▴" if expanded else "▾")
         gear_btn.configure(bg="#3c4043" if settings_open else PANEL,
                            fg=FG if settings_open else MUTED)
-        root.geometry(f"{W}x{EXPANDED_H if expanded else COMPACT_H}+{root.winfo_x()}+{root.winfo_y()}")
+        root.geometry(f"{W}x{(EXPANDED_H+32 if settings_open else EXPANDED_H) if expanded else COMPACT_H}+{root.winfo_x()}+{root.winfo_y()}")
     def toggle_details():
         nonlocal expanded,settings_open
         expanded=not expanded
@@ -1104,6 +1113,51 @@ def run_ui():
     debug_test_btn.configure(command=lambda:run_debug_action("fire"))
     debug_copy_btn.configure(command=lambda:run_debug_action("copy"))
     debug_routes_btn.configure(command=lambda:run_debug_action("routes"))
+    queue_feedback=queue.Queue()
+    def queue_dialog(kind):
+        if not native_mode():return
+        import desktop_native_relay as native
+        try:
+            entries=native.queue_snapshot(json.loads(native.STATE.read_text(encoding="utf-8")))
+        except Exception as exc:
+            messagebox.showerror("Queue",str(exc),parent=root)
+            return
+        if kind=="send":
+            entries={k:v for k,v in entries.items() if v["phase"] in ("SEND_PENDING","SUBMIT_UNCERTAIN")
+                     and v.get("has_attachments") is False}
+        if not entries:
+            messagebox.showinfo("Queue","No pending result drafts." if kind=="send" else "Queue empty.",parent=root)
+            return
+        dialog=tk.Toplevel(root)
+        dialog.title("Force Send" if kind=="send" else "Export queue to log & clear")
+        dialog.attributes("-topmost",True)
+        dialog.configure(bg=PANEL)
+        tk.Label(dialog,bg=PANEL,fg=FG,text="Submit one matching draft without rerunning its command."
+                 if kind=="send" else "Archive and clear all listed deliveries. Saved results and composer text stay intact.").pack(padx=12,pady=8)
+        rows=tk.Listbox(dialog,width=90,height=min(12,len(entries)),bg=PANEL,fg=FG,exportselection=False)
+        rows.pack(padx=12,fill="both",expand=True)
+        for aid,d in entries.items():rows.insert("end",d["phase"]+"   "+aid)
+        rows.selection_set(0)
+        if kind=="export":rows.configure(state="disabled",disabledforeground=FG)
+        def submit():
+            selected=entries
+            if kind=="send":
+                if not rows.curselection():return
+                aid=list(entries)[rows.curselection()[0]]
+                selected={aid:entries[aid]}
+            dialog.destroy()
+            if kind=="send" and not focus_chatgpt_for_forced_delivery():
+                messagebox.showerror("Force Send","ChatGPT unavailable.",parent=root)
+                return
+            for button in queue_buttons:button.configure(state="disabled")
+            debug_status.configure(text="Waiting for queue action…",fg=FG)
+            def work():
+                try:queue_feedback.put(native.request_queue_action(kind,selected))
+                except Exception as exc:queue_feedback.put({"error":str(exc)})
+            threading.Thread(target=work,daemon=True).start()
+        tk.Button(dialog,text="Force Send" if kind=="send" else "Export & clear "+str(len(entries)),
+                  command=submit).pack(pady=8)
+        dialog.grab_set()
     def native_action_id():
         snap=native_view.get("snap") or {}
         return str(snap.get("action") or "").removeprefix("LAST ").removeprefix("CURRENT ").strip()
@@ -1178,6 +1232,13 @@ def run_ui():
 
     colors={"OFFLINE":BAD,"DISCONNECTED":BAD,"KILL FAILED":BAD,"KILLING RELAY":BAD,"KILLING HUD":BAD,"OFF":MUTED,"STOPPED":WARN,"STALLED":BAD,"RECOVERING":WARN,"APPROVAL REQUIRED":BAD,"RECOVERY ADVICE":WARN,"RECOVERY INVALID":BAD,"WAITING":WARN,"WAITING FOR GPT TURN END":WARN,"DELIVERING":WARN,"RESULT READY":WARN,"STARTING":WARN,"DISCOVERED":WARN,"REPLAY SUPPRESSED":WARN,"RUNNING":GOOD,"READY":GOOD,"PAUSED":WARN}
     def refresh():
+        while not queue_feedback.empty():
+            answer=queue_feedback.get_nowait()
+            for button in queue_buttons:button.configure(state="normal")
+            detail=answer.get("error") or answer.get("result","Unknown outcome")
+            debug_status.configure(text=detail,fg=BAD if "error" in answer else FG)
+            if answer.get("log"):detail+="\\n"+answer["log"]
+            (messagebox.showerror if "error" in answer else messagebox.showinfo)("Queue",detail,parent=root)
         while not debug_results.empty():
             kind,data=debug_results.get_nowait()
             debug_state["busy"]=False

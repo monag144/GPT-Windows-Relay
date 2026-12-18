@@ -904,17 +904,18 @@ def deliver(state: wr.State, aid: str):
     note("NATIVE_DELIVERY_PHASE=" + phase, "ID=" + aid)
 
 
-def recover_submit_only(state: wr.State, aid: str):
+def recover_submit_only(state: wr.State, aid: str, *, manual=False):
     """At most one saved-draft Send click; never retry ambiguous submissions or EXEC."""
     if stop_requested():
         return
     record = state.outbound_lookup(aid)
-    if (not record or record.get("phase") != "SEND_PENDING"
-            or int(record.get("submit_only_attempt_count", 0) or 0) >= 1
+    eligible = {"SEND_PENDING", "SUBMIT_UNCERTAIN"} if manual else {"SEND_PENDING"}
+    if (not record or record.get("phase") not in eligible
+            or (not manual and int(record.get("submit_only_attempt_count", 0) or 0) >= 1)
             or record.get("has_attachments") is not False):
         return
     path, marker = outbox_result(state, aid)
-    previous = state.claim_submit_only_retry(aid)
+    previous = state.claim_submit_only_retry(aid, manual=True) if manual else state.claim_submit_only_retry(aid)
     status_update(phase="DELIVERING", last_action=aid,
                   last_delivery_stage="SUBMIT_ONLY_VERIFICATION")
     stage = "SUBMIT_ONLY_STARTING"
@@ -948,7 +949,7 @@ def recover_submit_only(state: wr.State, aid: str):
         note("NATIVE_SUBMIT_ONLY_EXCEPTION=" + type(exc).__name__)
     submitted = code == 0 and "RESULT=HEARTBEAT_SUBMITTED" in output
     no_target = code == 0 and "RESULT=FOREGROUND_NO_TARGET" in output
-    restore_ready = (code == 0 and stage == "SUBMIT_ONLY_RESTORE_READY"
+    restore_ready = (not manual and code == 0 and stage == "SUBMIT_ONLY_RESTORE_READY"
                      and "RESULT=CHAT_DRAFT_RESTORE_READY" in output
                      and "SENDER_STAGE=SUBMIT_ONLY_CLICK_BEGIN" not in output)
     phase = "SUBMITTED" if submitted else "SUBMIT_UNCERTAIN"
@@ -989,6 +990,108 @@ def recover_submit_only(state: wr.State, aid: str):
              "ORIGIN=" + previous, "NO_EXECUTION_RETRY")
 
 
+QUEUE_PHASES = {"READY", "PRE_SUBMIT_FAILED", "SEND_PENDING", "SUBMIT_UNCERTAIN"}
+
+
+def queue_snapshot(data):
+    return {aid: d for aid, d in data.get("outbound_deliveries", {}).items()
+            if isinstance(d, dict) and d.get("phase") in QUEUE_PHASES}
+
+
+def queue_version(record):
+    # Repeated no-target probes update timestamps while the dialog is open.
+    identity = {k: record.get(k) for k in ("phase", "payload_hash", "created_at",
+                "attempt_count", "submit_only_attempt_count", "manual_send_count")}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def request_queue_action(kind, selected):
+    if not runner_active():
+        raise RuntimeError("Native runner offline")
+    token = uuid.uuid4().hex
+    write_json(HOME / "queue-actions" / (token + ".json"),
+               {"kind": kind, "expires": time.time()+90,
+                "selection": {k: queue_version(v) for k,v in selected.items()}})
+    receipt = HOME / "queue-receipts" / (token + ".json")
+    deadline = time.monotonic()+170
+    while time.monotonic() < deadline:
+        if receipt.is_file():
+            return json.loads(receipt.read_text(encoding="utf-8"))
+        time.sleep(0.25)
+    raise RuntimeError("Outcome unknown. Check the journal before retrying. " + token)
+
+
+def export_selected_queue(state, token, selected):
+    holds = {}
+    for aid in selected:
+        path = delivery_hold_path(aid)
+        if path.exists():
+            hold = json.loads(path.read_text(encoding="utf-8"))
+            if hold.get("id") != aid:
+                raise ValueError("Hold ID mismatch")
+            holds[aid] = hold
+    log = HOME / "queue-exports" / ("queue-" + token + ".json")
+    data = {"exported_utc": utc(), "deliveries": selected, "holds": holds}
+    write_json(log, data)
+    if json.loads(log.read_text(encoding="utf-8")) != data:
+        raise RuntimeError("Queue archive verification failed")
+    affected = state.force_clear_unresolved_deliveries(token, holds, selection=selected)
+    for aid in affected:
+        if aid in holds:
+            delivery_hold_path(aid).unlink(missing_ok=True)
+        delivery_force_clear_path(aid).unlink(missing_ok=True)
+    return {"result": "Archived and cleared " + str(len(affected)), "log": str(log)}
+
+
+def take_queue_action(state, policy):
+    inbox = HOME / "queue-actions"
+    if not inbox.is_dir():
+        return None
+    for path in inbox.glob("*.json"):
+        token = path.stem
+        if not re.fullmatch("[0-9a-f]{32}", token) or path.is_symlink():
+            continue
+        receipt = HOME / "queue-receipts" / path.name
+        try:
+            # Consume before any UI interaction. Never replay after a crash.
+            claimed = path.with_suffix(".claimed")
+            if claimed.exists() or receipt.exists():
+                continue
+            path.rename(claimed)
+            request = json.loads(claimed.read_text(encoding="utf-8"))
+            if time.time() > request["expires"]:
+                raise RuntimeError("Request expired")
+            versions = request["selection"]
+            selected = {}
+            for aid, version in versions.items():
+                if not wr.ID_RE.fullmatch(aid):
+                    raise ValueError("Invalid ID")
+                d = state.outbound_lookup(aid)
+                if not d or d.get("phase") not in QUEUE_PHASES or queue_version(d) != version:
+                    raise RuntimeError("Queue changed. Reopen the action.")
+                selected[aid] = d
+            if not selected:
+                raise RuntimeError("Queue empty")
+            if request["kind"] == "export":
+                write_json(receipt, export_selected_queue(state, token, selected))
+                continue
+            if request["kind"] != "send" or len(selected) != 1:
+                raise ValueError("Invalid queue action")
+            aid, d = next(iter(selected.items()))
+            if d["phase"] not in {"SEND_PENDING", "SUBMIT_UNCERTAIN"} or d.get("has_attachments") is not False:
+                raise RuntimeError("Expected an existing result draft")
+            if not policy["armed"] or not policy["auto_send"] or stop_requested():
+                raise RuntimeError("Native sender unavailable")
+            return aid, receipt
+        except Exception as exc:
+            note("QUEUE_ACTION_ERROR", token, type(exc).__name__)
+            try:
+                write_json(receipt, {"error": str(exc)[:180]})
+            except OSError:
+                note("QUEUE_RECEIPT_WRITE_FAILED", token)
+    return None
+
+
 def foreground_probe_due(now: float, deadline: float,
                          deferred_hwnd: int | None, current_hwnd: int) -> bool:
     """Recheck promptly on focus change, not in a tight no-target retry loop."""
@@ -1022,12 +1125,14 @@ def choose_delivery_job(ready: list[str], pending: list[str], last_kind: str | N
     return None
 
 
-def launch_delivery_job(state: wr.State, kind: str, aid: str):
+def launch_delivery_job(state: wr.State, kind: str, aid: str, *, manual_receipt=None):
     """Exactly one sender process at a time; scanner never joins it mid-loop."""
     status_update(delivery_active=True, delivery_action_id=aid)
     def work():
         try:
-            if kind == "recovery":
+            if manual_receipt is not None:
+                recover_submit_only(state, aid, manual=True)
+            elif kind == "recovery":
                 recover_submit_only(state, aid)
             else:
                 deliver(state, aid)
@@ -1037,7 +1142,7 @@ def launch_delivery_job(state: wr.State, kind: str, aid: str):
             try:
                 record = state.outbound_lookup(aid) or {}
                 if record.get("phase") == "SUBMITTING":
-                    if record.get("retry_origin_phase") == "SEND_PENDING":
+                    if record.get("retry_origin_phase") in {"SEND_PENDING", "SUBMIT_UNCERTAIN"}:
                         state.finish_submit_only_retry(aid, "SUBMIT_UNCERTAIN",
                                                        stage="DELIVERY_WORKER_ERROR")
                     else:
@@ -1052,6 +1157,10 @@ def launch_delivery_job(state: wr.State, kind: str, aid: str):
                      "ID=" + aid)
         finally:
             status_update(delivery_active=False)
+            if manual_receipt is not None:
+                d = state.outbound_lookup(aid) or {}
+                write_json(manual_receipt, {"result": aid + " • " + str(d.get("phase")) +
+                                            " • " + str(d.get("last_sender_stage", ""))})
     job = threading.Thread(target=work, name="native-result-delivery", daemon=False)
     try:
         job.start()
@@ -1177,7 +1286,16 @@ def runner():
                 reconcile_delivery_controls(state)
                 reconcile_force_read_requests(state)
                 policy = configuration()
-                if policy["armed"] and policy["auto_send"] and not stop_requested():
+                manual_job = take_queue_action(state, policy)
+                if manual_job:
+                    delivery_job_aid, receipt = manual_job
+                    delivery_job_kind = "recovery"
+                    try:
+                        delivery_job = launch_delivery_job(state, "recovery", delivery_job_aid,
+                                                           manual_receipt=receipt)
+                    except (RuntimeError, OSError) as exc:
+                        note("MANUAL_SEND_LAUNCH_FAILED", type(exc).__name__)
+                elif policy["armed"] and policy["auto_send"] and not stop_requested():
                     pending = []
                     ready = []
                     if time.monotonic() >= next_submit_only_probe:
