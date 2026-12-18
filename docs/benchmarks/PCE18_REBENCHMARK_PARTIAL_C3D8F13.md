@@ -7,7 +7,7 @@ Candidate: `c3d8f13fe35c8a37b32811d8a4b0b0d5c856351b`. Director checkpoint: `139
 - Focused tests: 96 passed; full regression suite: 685 passed. Three PowerShell sender/scroll scripts parsed with zero errors.
 - Runner and canonical HUD restarted; lock confirmed. Runner armed, Auto Read/Send and Smart Scroll on. Scroll worker ran at 1200 ms.
 - Worker telemetry updated: owner PID 23276, worker PID 8840, pass count advanced from 6 to 64, `tail_mode=TRANSCRIPT_READ`, one tail candidate, 4093 tail characters, action `IDLE`. This is not proof of viewport movement.
-- Native ChatGPT viewport interaction and prolonged generation were not observed. No live Smart Scroll acceptance is claimed.
+- Director reported a native ChatGPT prolonged-generation trial: after deliberately scrolling up, the viewport did not return to the bottom and did not scroll down. This is a witnessed live failure; the exact in-generation worker state was not captured. A later snapshot showed `IDLE`, zero generation/bottom controls and `TRANSCRIPT_READ`, so it cannot establish the failure mechanism. No live Smart Scroll acceptance is claimed.
 - Controlled synthetic formatter experiment: stdout `CANARY  \t\r\n` becomes `CANARY` after reminder insertion/removal (`EXACT=False`). This confirms component-level trailing-whitespace loss; actual GPT-received payload was not tested in this run.
 
 ## Protocol gates
@@ -19,7 +19,7 @@ Candidate: `c3d8f13fe35c8a37b32811d8a4b0b0d5c856351b`. Director checkpoint: `139
 | N03 | UNPROVEN | No independent side-effect witness, replay or collision trials run. |
 | N04 | UNPROVEN | No controlled conversation/app continuity trials run. |
 | N05 | UNPROVEN | Fault trials not run; protocol places them after endurance. |
-| N06 | UNPROVEN | No observed native viewport trials or HUD click/persistence trial. |
+| N06 | FAIL | Director witnessed one native generation trial fail to return to bottom after scrolling up. Remaining four trials, stop/resume, idle and HUD click/persistence checks unproven. |
 | N07 | FAIL (component); live UNPROVEN | Synthetic formatter strips trailing whitespace as described above; 0/100 received payload comparisons. |
 | N08 | UNPROVEN | Partial background sample below; no endurance or same-workload baseline. |
 
