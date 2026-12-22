@@ -18,7 +18,8 @@ ACTION_TAGS=(
     ('[Windows_Action]','[/Windows_Action]'),
     ('[GPT_WINDOWS_ACTION]','[/GPT_WINDOWS_ACTION]'),
 )
-RO='[GPT_WINDOWS_RESULT]'; RC='[/GPT_WINDOWS_RESULT]'
+RO='[WINDOWS_RESULT]'; RC='[/WINDOWS_RESULT]'
+RESULT_TAGS=((RO,RC),('[GPT_WINDOWS_RESULT]','[/GPT_WINDOWS_RESULT]'))
 SANDWICH_REMINDER='Reply to this with the sandwich technique'
 ID_RE=re.compile(r'^[A-Za-z0-9._:-]{1,128}$')
 BROWSER_ID_RE=re.compile(r'^[A-Za-z0-9._-]{1,64}$')
@@ -34,6 +35,14 @@ MANAGED_SCREENSHOT_RE=re.compile(r'^screenshot-[0-9]{8}T[0-9]{6}-[0-9]{9}\.png$'
 
 class RelayError(Exception): pass
 class PacketError(RelayError): pass
+
+def split_result_envelope(wire:str)->tuple[str,str,str]:
+    """Accept older saved frames while newly formatted results use WINDOWS_RESULT."""
+    frame=wire.strip()
+    for opening,closing in RESULT_TAGS:
+        if frame.startswith(opening) and frame.endswith(closing):
+            return opening,closing,frame[len(opening):-len(closing)].strip()
+    raise RelayError('invalid result envelope')
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
 def cfg_dir(): return Path(os.environ.get('APPDATA',Path.home()/'.config'))/'GPTWindowsRelay'

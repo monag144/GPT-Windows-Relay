@@ -548,13 +548,19 @@ try{
         }
         $utf8=New-Object System.Text.UTF8Encoding($false,$true)
         $rawResult=$utf8.GetString($bytes)
-        if(-not $rawResult.StartsWith('[GPT_WINDOWS_RESULT]') -or
-           -not $rawResult.TrimEnd().EndsWith('[/GPT_WINDOWS_RESULT]') -or
+        $resultOpen=$null
+        $resultClose=$null
+        foreach($pair in @(@('[WINDOWS_RESULT]','[/WINDOWS_RESULT]'),@('[GPT_WINDOWS_RESULT]','[/GPT_WINDOWS_RESULT]'))){
+            if($rawResult.StartsWith($pair[0]) -and $rawResult.TrimEnd().EndsWith($pair[1])){
+                $resultOpen=$pair[0];$resultClose=$pair[1];break
+            }
+        }
+        if($null -eq $resultOpen -or
            $rawResult.IndexOf($NativeReceiptMarker,[StringComparison]::Ordinal) -lt 0){
             throw 'NATIVE_RESULT_FRAME_INVALID'
         }
-        $parsed=$rawResult.Substring('[GPT_WINDOWS_RESULT]'.Length)
-        $parsed=$parsed.Substring(0,$parsed.LastIndexOf('[/GPT_WINDOWS_RESULT]'))
+        $parsed=$rawResult.Substring($resultOpen.Length)
+        $parsed=$parsed.Substring(0,$parsed.LastIndexOf($resultClose))
         try{$obj=$parsed.Trim() | ConvertFrom-Json -ErrorAction Stop}
         catch{throw 'NATIVE_RESULT_JSON_INVALID'}
         if($obj.id -cne $NativeActionId -or
@@ -582,7 +588,7 @@ try{
             origin_authentication='NOT_PROVEN'
             execution_scope='EXACT_SMOKE_ALLOWLIST_ONLY'
         }
-        $script:wire='[GPT_WINDOWS_RESULT]'+$eol+($payload|ConvertTo-Json -Compress)+$eol+'[/GPT_WINDOWS_RESULT]'
+        $script:wire='[WINDOWS_RESULT]'+$eol+($payload|ConvertTo-Json -Compress)+$eol+'[/WINDOWS_RESULT]'
     }else{
         $id='PCE18-KATANA-HEARTBEAT-V3-'+([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))
         $payload=[ordered]@{

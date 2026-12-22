@@ -58,3 +58,12 @@ class WindowsActionProtocolTests(unittest.TestCase):
     def test_extra_text_is_rejected(self):
         with self.assertRaises(relay.PacketError):
             relay.extract('note\n' + self.packet('[WINDOWS_ACTION]', '[/WINDOWS_ACTION]'))
+
+    def test_new_results_use_windows_result_and_read_legacy_results(self):
+        payload='{"id":"result-test-001"}'
+        current='[WINDOWS_RESULT]\n'+payload+'\n[/WINDOWS_RESULT]'
+        legacy='[GPT_WINDOWS_RESULT]\n'+payload+'\n[/GPT_WINDOWS_RESULT]'
+        self.assertEqual(relay.split_result_envelope(current)[2], payload)
+        self.assertEqual(relay.split_result_envelope(legacy)[2], payload)
+        with self.assertRaises(relay.RelayError):
+            relay.split_result_envelope('[WINDOWS_RESULT}'+payload+'[/WINDOWS_RESULT]')

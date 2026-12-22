@@ -424,9 +424,8 @@ def outbox_result(state: wr.State, aid: str) -> tuple[Path, str]:
     # A unique receipt proves a newly rendered result, not merely an old
     # command or previous mention of the action ID.
     marker = "NATIVE-RECEIPT-" + uuid.uuid4().hex
-    pos1 = source.index(wr.RO) + len(wr.RO)
-    pos2 = source.rindex(wr.RC)
-    body = json.loads(source[pos1:pos2])
+    _, _, source_body = wr.split_result_envelope(source)
+    body = json.loads(source_body)
     if not isinstance(body, dict) or body.get("id") != aid:
         raise RuntimeError("NATIVE_OUTBOUND_RESULT_INVALID")
     # The historical browser wire adds an unrelated prose reminder.
@@ -460,11 +459,11 @@ def _verify_saved_receipt_binding(aid: str, receipt: str):
         raise RuntimeError("NATIVE_RECEIPT_ACK_OUTBOX_MISSING")
     try:
         wire = path.read_text(encoding="utf-8")
-        if (len(wire) > 250000 or not wire.startswith(wr.RO)
-                or not wire.rstrip().endswith(wr.RC)):
+        if len(wire) > 250000:
             raise ValueError("invalid frame")
-        payload = json.loads(wire[wire.index(wr.RO) + len(wr.RO):wire.rindex(wr.RC)])
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        _, _, result_body = wr.split_result_envelope(wire)
+        payload = json.loads(result_body)
+    except (OSError, UnicodeDecodeError, ValueError, wr.RelayError) as exc:
         raise RuntimeError("NATIVE_RECEIPT_ACK_OUTBOX_INVALID") from exc
     if (not isinstance(payload, dict) or payload.get("id") != aid
             or payload.get("native_delivery_receipt") != receipt):
@@ -1022,7 +1021,8 @@ def delivery_event(aid, event, **facts):
 def inspect_receipt(aid):
     path = OUTBOX / (wr.safe_result_filename(aid).removesuffix(".json") + ".txt")
     wire = path.read_text(encoding="utf-8")
-    marker = json.loads(wire[len(wr.RO):wire.rindex(wr.RC)])["native_delivery_receipt"]
+    _, _, result_body = wr.split_result_envelope(wire)
+    marker = json.loads(result_body)["native_delivery_receipt"]
     _verify_saved_receipt_binding(aid, marker)
     result = subprocess.run(
         [shutil.which("powershell.exe") or "powershell.exe", "-NoProfile",
