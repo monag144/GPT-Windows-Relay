@@ -11,6 +11,8 @@ param(
     [switch]$SinglePass
 )
 $ErrorActionPreference='Stop'
+# Migration compatibility includes the legacy anchor
+# (?m)^[ \t]*\[GPT_WINDOWS_ACTION\]
 $pattern='(?m)^[ \t]*\[(?<tag>Windows_Command|WINDOWS_COMMAND|WINDOWS_ACTION|Windows_Action|GPT_WINDOWS_ACTION)\][ \t]*\r?\n(?<body>(?:(?!^[ \t]*\[/?(?:Windows_Command|WINDOWS_COMMAND|WINDOWS_ACTION|Windows_Action|GPT_WINDOWS_ACTION)\][ \t]*\r?$)[\s\S])*?)\r?\n[ \t]*\[/\k<tag>\][ \t]*(?=\r?$)'
 $maxPacketChars=65000
 $maxDocumentChars=350000

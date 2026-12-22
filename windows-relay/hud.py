@@ -863,7 +863,7 @@ def run_ui():
         toggle.configure(text="▴" if expanded else "▾")
         gear_btn.configure(bg="#3c4043" if settings_open else PANEL,
                            fg=FG if settings_open else MUTED)
-        root.geometry(f"{W}x{(EXPANDED_H+32 if settings_open else EXPANDED_H) if expanded else COMPACT_H}+{root.winfo_x()}+{root.winfo_y()}")
+        root.geometry(f"{W}x{EXPANDED_H if expanded else COMPACT_H}+{root.winfo_x()}+{root.winfo_y()}")
     def toggle_details():
         nonlocal expanded,settings_open
         expanded=not expanded

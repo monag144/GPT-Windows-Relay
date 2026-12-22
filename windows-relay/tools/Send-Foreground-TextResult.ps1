@@ -1565,10 +1565,7 @@ try{
         try{
             # Conversation documents may include an UNSENT composer.
             # Confirm the draft marker disappeared before marking submitted.
-            if(Test-EditorContainsMarker $target $NativeReceiptMarker){
-                $observation='DRAFT_MARKER_PRESENT'
-                continue
-            }
+            if(Test-EditorContainsMarker $target $NativeReceiptMarker){continue}
             $observation='TRANSCRIPT_NOT_VERIFIED'
             if(Test-TranscriptMarker $target $NativeReceiptMarker){
                 if($null -ne (Find-SendButton $target)){
