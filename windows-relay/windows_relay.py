@@ -9,12 +9,12 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 VERSION=1
-OPEN='[WINDOWS_ACTION]'; CLOSE='[/WINDOWS_ACTION]'
-# The native relay now emits and documents WINDOWS_ACTION.  The two older
-# spellings are accepted only as migration aliases, so an already-rendered
-# command is not stranded while agents and stored prompts update.
+OPEN='[Windows_Command]'; CLOSE='[/Windows_Command]'
+# Preserve the action tags used by existing senders and saved conversations.
 ACTION_TAGS=(
     (OPEN,CLOSE),
+    ('[WINDOWS_COMMAND]','[/WINDOWS_COMMAND]'),
+    ('[WINDOWS_ACTION]','[/WINDOWS_ACTION]'),
     ('[Windows_Action]','[/Windows_Action]'),
     ('[GPT_WINDOWS_ACTION]','[/GPT_WINDOWS_ACTION]'),
 )
@@ -80,20 +80,13 @@ class Action:
     def hash(self): return hashlib.sha256(self.canonical.encode()).hexdigest()
 
 def extract(text:str)->Action:
-    matches=[]
+    frame=text.strip()
     for opening,closing in ACTION_TAGS:
-        start=text.find(opening); end=text.rfind(closing)
-        if start<0 and end<0:
-            continue
-        if start<0 or end<0 or end<=start:
-            raise PacketError('incomplete WINDOWS_ACTION packet')
-        matches.append((start,end,opening,closing))
-    if len(matches)!=1:
-        raise PacketError('expected exactly one WINDOWS_ACTION packet')
-    start,end,opening,closing=matches[0]
-    if text[:start].strip() or text[end+len(closing):].strip():
-        raise PacketError('unexpected text outside WINDOWS_ACTION packet')
-    body=text[start+len(opening):end].strip()
+        if frame.startswith(opening) and frame.endswith(closing):
+            body=frame[len(opening):-len(closing)].strip()
+            break
+    else:
+        raise PacketError('expected one complete [Windows_Command] packet with matching tags')
     try: p=json.loads(body)
     except json.JSONDecodeError as e: raise PacketError(f'invalid JSON: {e}') from e
     if not isinstance(p,dict): raise PacketError('packet JSON must be an object')

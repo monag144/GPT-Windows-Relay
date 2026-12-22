@@ -21,19 +21,20 @@ function Emit-ForceRead($status,$reason,$packet) {
     ConvertTo-Json -InputObject $result -Compress -Depth 3
 }
 function Pick-CompleteAction([string]$text) {
-    $open='[GPT_WINDOWS_ACTION]'
-    $close='[/GPT_WINDOWS_ACTION]'
-    $end=$text.LastIndexOf($close,[StringComparison]::Ordinal)
-    while($end -ge 0) {
+    $bestEnd=-1
+    $best=$null
+    foreach($tag in @('Windows_Command','WINDOWS_COMMAND','WINDOWS_ACTION','Windows_Action','GPT_WINDOWS_ACTION')){
+        $open='['+$tag+']'
+        $close='[/'+$tag+']'
+        $end=$text.LastIndexOf($close,[StringComparison]::Ordinal)
+        if($end -le $bestEnd){continue}
         $start=$text.LastIndexOf($open,$end,[StringComparison]::Ordinal)
-        if($start -ge 0) {
-            $raw=$text.Substring($start,$end+$close.Length-$start)
-            if($raw.Length -le 50000){return $raw}
+        if($start -ge 0 -and ($end+$close.Length-$start) -le 50000){
+            $bestEnd=$end
+            $best=$text.Substring($start,$end+$close.Length-$start)
         }
-        if($end -eq 0){break}
-        $end=$text.LastIndexOf($close,$end-1,[StringComparison]::Ordinal)
     }
-    return $null
+    return $best
 }
 try {
     $hwnd=[IntPtr]$ExpectedHwnd

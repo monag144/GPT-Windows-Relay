@@ -719,9 +719,7 @@ function Get-CourierSourceEvidence($target,[string]$actionId,[string]$marker){
     # title, visible app or keyboard focus alone does not identify a chat.
     # The currently accessible conversation must contain this exact ID
     # inside a valid action frame, outside the writable composer.
-    # WINDOWS_ACTION is canonical. The two aliases preserve source evidence
-    # for already-rendered commands during the protocol migration.
-    $pattern='(?m)^[ \t]*(?:\[WINDOWS_ACTION\]|\[Windows_Action\]|\[GPT_WINDOWS_ACTION\])[ \t]*\r?\n(?<body>[\s\S]*?)\r?\n[ \t]*(?:\[/WINDOWS_ACTION\]|\[/Windows_Action\]|\[/GPT_WINDOWS_ACTION\])[ \t]*(?=\r?$)'
+    $pattern='(?m)^[ \t]*\[(?<tag>Windows_Command|WINDOWS_COMMAND|WINDOWS_ACTION|Windows_Action|GPT_WINDOWS_ACTION)\][ \t]*\r?\n(?<body>(?:(?!^[ \t]*\[/?(?:Windows_Command|WINDOWS_COMMAND|WINDOWS_ACTION|Windows_Action|GPT_WINDOWS_ACTION)\][ \t]*\r?$)[\s\S])*?)\r?\n[ \t]*\[/\k<tag>\][ \t]*(?=\r?$)'
     $nodes=$target.window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                                   [System.Windows.Automation.Condition]::TrueCondition)
     $foundSource=$false

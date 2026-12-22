@@ -194,10 +194,10 @@ function Test-TranscriptActivity($chat){
     if($script:lastTailHwnd -eq $chat.hwnd){
         $added=Get-AppendedTranscriptText $script:lastTail $tail
         if($added.Length -gt 0){
-            $close='[/GPT_WINDOWS_ACTION]'
-            $prefix=$script:lastTail.Substring([Math]::Max(0,$script:lastTail.Length-($close.Length-1)))
-            # Catch a closing delimiter split across consecutive polls.
-            $completed=($prefix+$added).Contains($close)
+            foreach($close in @('[/Windows_Command]','[/WINDOWS_COMMAND]','[/WINDOWS_ACTION]','[/Windows_Action]','[/GPT_WINDOWS_ACTION]')){
+                $prefix=$script:lastTail.Substring([Math]::Max(0,$script:lastTail.Length-($close.Length-1)))
+                if(($prefix+$added).Contains($close)){$completed=$true;break}
+            }
         }
     }
     $script:lastTailHwnd=$chat.hwnd
