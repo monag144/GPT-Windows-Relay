@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 21315)
+Total output lines: 1475
+
 #!/usr/bin/env python3
 from __future__ import annotations
 import argparse,ctypes,json,os,re,subprocess,tkinter as tk,urllib.request,threading,queue,sys,time
@@ -287,7 +290,7 @@ def force_read_from_last_foreground(snap: dict, last: dict) -> str:
         raise RuntimeError('FORCE READ requires the running, ARMED native Courier')
     hwnd=last.get('hwnd')
     if os.name!='nt' or not isinstance(hwnd,int) or hwnd<=0 or time.monotonic()-last.get('seen',0)>30:
-        raise RuntimeError('Select the window containing a GPT_WINDOWS_ACTION packet first')
+        raise RuntimeError('Select the window containing a WINDOWS_ACTION packet first')
     user32=ctypes.windll.user32
     user32.GetForegroundWindow.restype=ctypes.c_void_p
     if not user32.IsWindow(ctypes.c_void_p(hwnd)) or not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
@@ -697,86 +700,7 @@ def run_ui():
     output_row.pack(fill="x")
     browser=tk.Label(output_row,text="Output: auto",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
     browser.pack(side="left",fill="x",expand=True)
-    auto_output_btn=tk.Button(output_row,text="AUTO",font=("Segoe UI",8,"bold"),bg="#3c4043",fg=FG,
-                              bd=0,padx=6,pady=0,cursor="hand2")
-    auto_output_btn.pack(side="right",padx=(4,0))
-    select_output_btn=tk.Button(output_row,text="SELECT OUTPUT",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
-                                bd=0,padx=6,pady=0,cursor="hand2")
-    select_output_btn.pack(side="right")
-    phase=tk.Label(panel,text="Phase …",font=("Segoe UI",9),bg=PANEL,fg=FG,anchor="w")
-    phase.pack(fill="x")
-    action=tk.Label(panel,text="Action …",font=("Segoe UI",8),bg=PANEL,fg=MUTED,anchor="w")
-    action.pack(fill="x")
-    preview=tk.Label(panel,text="…",font=("Consolas",8),bg=PANEL,fg=MUTED,anchor="w")
-    preview.pack(fill="x")
-    footer=tk.Frame(panel,bg=PANEL); footer.pack(fill="x",pady=(2,0))
-    # GO is the primary launcher for the selected Command Courier runtime.
-    # Place it first to keep it on the far right of the existing compact footer.
-    go_btn=tk.Button(footer,text="GO",font=("Segoe UI",11,"bold"),bg="#188038",fg=FG,
-                     activebackground="#137333",activeforeground=FG,bd=0,highlightthickness=0,
-                     padx=17,pady=2,cursor="hand2")
-    go_btn.pack(side="right",padx=(5,0))
-    # Stack independent AUTO READ above AUTO SEND so no second HUD is needed.
-    auto_policy=tk.Frame(footer,bg=PANEL)
-    auto_policy.pack(side="right")
-    auto_read_btn=tk.Button(auto_policy,text="Auto Read: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
-                            activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
-                            padx=6,pady=1,cursor="hand2")
-    auto_read_btn.pack(side="top",fill="x",pady=(0,2))
-    auto_send_btn=tk.Button(auto_policy,text="Auto Send: OFF",font=("Segoe UI",8,"bold"),bg="#7f1d1d",fg=FG,
-                            activebackground="#991b1b",activeforeground=FG,bd=0,highlightthickness=0,
-                            padx=6,pady=1,cursor="hand2")
-    auto_send_btn.pack(side="top",fill="x")
-    force_read_btn=tk.Button(footer,text="FORCE READ",font=("Segoe UI",8,"bold"),bg="#174ea6",fg=FG,
-                             activebackground="#1967d2",activeforeground=FG,bd=0,
-                             highlightthickness=0,padx=7,pady=1,cursor="hand2")
-    force_read_btn.pack(side="right",padx=(0,5))
-    smart_scroll_btn=tk.Button(footer,text="Scroll: ON",font=("Segoe UI",8,"bold"),bg="#137333",fg=FG,
-                              activebackground="#188038",activeforeground=FG,
-                              bd=0,padx=5,pady=1,cursor="hand2")
-    smart_scroll_btn.pack(side="right",padx=(0,5))
-    # The HUD checkbox controls a single linked sign-in entry point:
-    # Command Courier starts/reuses the native engine and existing HUD.
-    startup_var=tk.BooleanVar(value=False)
-    startup_check=tk.Checkbutton(footer,text="Start with Windows",variable=startup_var,
-                                 font=("Segoe UI",8,"bold"),bg=PANEL,fg=FG,
-                                 activebackground=PANEL,activeforeground=FG,
-                                 disabledforeground=MUTED,selectcolor=PANEL,
-                                 highlightthickness=0,padx=3,cursor="hand2",state="disabled")
-    startup_check.pack(side="left")
-    # The second force button shares the status area vertically.  Keep this
-    # frame above the later-packed labels so FORCE COMMAND remains visible.
-    force_frame.lift()
-
-    details_frame=tk.Frame(panel,bg=PANEL)
-    details=tk.Text(details_frame,height=10,wrap="word",font=("Consolas",8),bg="#17181a",fg=FG,
-                    insertbackground=FG,relief="flat",padx=7,pady=6)
-    details.pack(fill="both",expand=True)
-    details.configure(state="disabled")
-
-    # Settings are embedded into the same HUD window; no extra top-level UI.
-    settings_frame=tk.Frame(panel,bg=PANEL)
-    tk.Label(settings_frame,text="Command Courier • Settings",font=("Segoe UI",10,"bold"),
-             bg=PANEL,fg=FG,anchor="w").pack(fill="x",pady=(1,1))
-    settings_row=tk.Frame(settings_frame,bg=PANEL)
-    settings_row.pack(fill="x")
-    tk.Label(settings_row,text="Runtime at next sign-in:",font=("Segoe UI",9),
-             bg=PANEL,fg=FG).pack(side="left",padx=(0,8))
-    runtime_choice=tk.StringVar(value="native-desktop")
-    runtime_native=tk.Radiobutton(settings_row,text="Native desktop",variable=runtime_choice,
-                                  value="native-desktop",bg=PANEL,fg=FG,
-                                  activebackground=PANEL,activeforeground=FG,
-                                  selectcolor=PANEL,highlightthickness=0)
-    runtime_native.pack(side="left")
-    runtime_disabled=tk.Radiobutton(settings_row,text="Disabled",variable=runtime_choice,
-                                    value="disabled",bg=PANEL,fg=FG,
-                                    activebackground=PANEL,activeforeground=FG,
-                                    selectcolor=PANEL,highlightthickness=0)
-    runtime_disabled.pack(side="left")
-    apply_runtime_btn=tk.Button(settings_frame,text="Apply runtime for next launch",
-                                 font=("Segoe UI",8,"bold"),bg="#3c4043",fg=FG,
-                                 activebackground="#5f6368",activeforeground=FG,
-                                 bd=0,padx=8,pady=3,cursor="hand2")
+    auto_output_btn=tk.Button(output_row,text…1315 tokens truncated…                        bd=0,padx=8,pady=3,cursor="hand2")
     apply_runtime_btn.pack(anchor="w",pady=(2,1))
     settings_startup_check=tk.Checkbutton(settings_frame,text="Start HUD and engine with Windows sign-in",
                                            variable=startup_var,font=("Segoe UI",9),

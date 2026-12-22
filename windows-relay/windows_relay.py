@@ -9,12 +9,24 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 VERSION=1
-OPEN='[GPT_WINDOWS_ACTION]'; CLOSE='[/GPT_WINDOWS_ACTION]'
+OPEN='[WINDOWS_ACTION]'; CLOSE='[/WINDOWS_ACTION]'
+# The native relay now emits and documents WINDOWS_ACTION.  The two older
+# spellings are accepted only as migration aliases, so an already-rendered
+# command is not stranded while agents and stored prompts update.
+ACTION_TAGS=(
+    (OPEN,CLOSE),
+    ('[Windows_Action]','[/Windows_Action]'),
+    ('[GPT_WINDOWS_ACTION]','[/GPT_WINDOWS_ACTION]'),
+)
 RO='[GPT_WINDOWS_RESULT]'; RC='[/GPT_WINDOWS_RESULT]'
 SANDWICH_REMINDER='Reply to this with the sandwich technique'
 ID_RE=re.compile(r'^[A-Za-z0-9._:-]{1,128}$')
 BROWSER_ID_RE=re.compile(r'^[A-Za-z0-9._-]{1,64}$')
-PACKET_RE=re.compile(re.escape(OPEN)+r'\s*(\{.*?\})\s*'+re.escape(CLOSE),re.DOTALL)
+PACKET_RE=re.compile(
+    r'(?:'+r'|'.join(
+        re.escape(opening)+r'\s*(\{.*?\})\s*'+re.escape(closing)
+        for opening,closing in ACTION_TAGS
+    )+r')', re.DOTALL)
 MAX_CMD=20000; MAX_OUT=30000; PREVIEW_OUT=1800; PREVIEW_ERR=1200; MAX_TIMEOUT=300; DEFAULT_PORT=8766
 MAX_MISSION_TEXT=60000; MAX_PENDING_MISSIONS=8
 BROWSER_HEARTBEAT_TTL_SECONDS=45.0
@@ -68,10 +80,20 @@ class Action:
     def hash(self): return hashlib.sha256(self.canonical.encode()).hexdigest()
 
 def extract(text:str)->Action:
-    start=text.find(OPEN); end=text.rfind(CLOSE)
-    if start<0 or end<0 or end<=start: raise PacketError('expected exactly one GPT_WINDOWS_ACTION packet')
-    if text[:start].strip() or text[end+len(CLOSE):].strip(): raise PacketError('unexpected text outside GPT_WINDOWS_ACTION packet')
-    body=text[start+len(OPEN):end].strip()
+    matches=[]
+    for opening,closing in ACTION_TAGS:
+        start=text.find(opening); end=text.rfind(closing)
+        if start<0 and end<0:
+            continue
+        if start<0 or end<0 or end<=start:
+            raise PacketError('incomplete WINDOWS_ACTION packet')
+        matches.append((start,end,opening,closing))
+    if len(matches)!=1:
+        raise PacketError('expected exactly one WINDOWS_ACTION packet')
+    start,end,opening,closing=matches[0]
+    if text[:start].strip() or text[end+len(closing):].strip():
+        raise PacketError('unexpected text outside WINDOWS_ACTION packet')
+    body=text[start+len(opening):end].strip()
     try: p=json.loads(body)
     except json.JSONDecodeError as e: raise PacketError(f'invalid JSON: {e}') from e
     if not isinstance(p,dict): raise PacketError('packet JSON must be an object')
