@@ -1,0 +1,49 @@
+# PCE18 foreground-app unpin: Windows qualification result
+
+**Date:** 2026-12-22 (America/Los_Angeles)
+**Branch / commit tested:** `fix/pce18-native-send-smart-scroll-20261215` @ `20d57b0`, fast-forwarded from `eec7aaa`
+**Verdict:** NOT QUALIFIED. Three new test failures. Runner and HUD were not restarted, and no canary was run.
+
+## Tests (Windows, from `windows-relay`)
+
+| Run | Result |
+| --- | --- |
+| Full suite at `20d57b0` | 711 tests, 3 failures, 0 errors, 0 skipped |
+| Full suite at `eec7aaa` (exported copy, same PC) | 709 tests, all passing |
+| Sender, Smart Scroll, HUD, protocol selection at `20d57b0` | 154 tests, 1 failure (the first one below) |
+| PowerShell parser, every `.ps1` in `windows-relay/tools` | 17 files, 0 parse errors |
+
+Last recorded qualified run, for reference: `8b26e5d`, 77 focused / 681 full / 3 parser checks. The 154-test selection is broader than that 77-test one, so those two counts are not comparable.
+
+### New failures
+
+None of these names is in `PCE18_CHECKPOINT_TEST_FAILURES_2026-12-15.md`, and all three pass at `eec7aaa`.
+
+- `test_command_courier_hud_settings.CourierHudStartupTests.test_delayed_app_at_login_does_not_form_empty_execution_baseline`: expects `NATIVE_CHATGPT_APP_NOT_READY`; actual `NATIVE_FOREGROUND_APP_NOT_READY`.
+- `test_courier_detection_hotfix.CourierDetectionHotfixTests.test_failed_document_read_is_not_accepted_as_baseline`: same mismatch.
+- `test_courier_forwarder.TextForwarderTests.test_native_runner_routes_before_chatgpt_scanner`: expects the `FORWARDING_NO_CHATGPT` literal, which is now `FORWARDING_NO_FOREGROUND_APP`.
+
+All 14 failures listed in the 2026-12-15 checkpoint now pass on Windows, including the HUD ones.
+
+## Findings
+
+1. **The rename is incomplete, and it breaks GO.** `desktop_native_relay.py` now emits `WAITING_FOR_FOREGROUND_APP` and `FORWARDING_NO_FOREGROUND_APP`. `command_courier.py` (`go`) and `hud.py` (status text and GO readiness) only know the old names. Reproduced with mocked state: `go()` returns 0 for both old names and raises `COURIER_GO_UNVERIFIED_RUNTIME_PHASE` for both new names. A foreground shell or terminal leads to these phases, because the scanner ignores those windows. By code reading, the HUD would also lose its waiting text and not treat these phases as ready.
+2. **Old packets that never ran can execute on first sight (code reading, not run live).** The baseline covers only the app in front when it is taken. Later packets are skipped only if already seen or already in the journal, and there is no age check. With Auto Read on and the relay armed, bringing another app or conversation with an old, never-run packet to the front would execute it. Scanning any app makes this more likely than before.
+3. **The scanner and sender exclude different apps.** The sender and Smart Scroll exclude `powershell_ise`, `openconsole`, `mintty`, `bash`, `wsl`, `wslhost`, Notepad, Notepad++ and WordPad. The scanner excludes only `cmd`, `conhost`, `powershell`, `pwsh`, `WindowsTerminal` and `wt`, so it can read packets in the others. It also reads editable fields now, so an unsent draft can count as a packet.
+4. **The pull partly updated the live relay.** The runner and HUD processes started at 16:42 and still run the older Python code, but the runner starts the scanner and sender `.ps1` files from this checkout each time it uses them. It is therefore running old Python with new PowerShell. Status after the pull was `IDLE` with no runner error, and the last action was unchanged.
+
+## Live checks
+
+- One read-only scanner pass, with packets not emitted: exit 0, foreground app found (ChatGPT), 18 text reads, 0 packets.
+- Output setting (`output-target.json`): mode `selected`, app `ChatGPT`, last written 2026-12-15. Not changed.
+
+## Not done
+
+- Canaries: exactly-once run and same-chat result in a non-ChatGPT app; terminal packet ignored; no re-execution after restart. They need the new runner, which was not started because of the new failures.
+- Restart of the native runner and HUD.
+
+## Next
+
+1. Teach `command_courier.py` and `hud.py` the new phase names, keep accepting the old ones, and update the three tests.
+2. Decide how to handle finding 2 before running the new runner armed with Auto Read on.
+3. Re-run the full suite, then the restart and canaries.
