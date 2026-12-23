@@ -2,7 +2,7 @@
 
 Canonical repository for the Windows relay, Windows consumer/runtime tooling, and reusable job-application automation.
 
-Windows Relay engineering belongs exclusively in **`monag144/GPT-Windows-Relay`**. The **active integrated development branch** is `wip/windows-relay-rebuilt-resynced-2047-101026`; `main` is the separate stable/reviewed baseline and is not the default delivery target for the current Main-Build work. Verify the remote and branch rather than switching/resetting a dirty checkout.
+Windows Relay engineering belongs exclusively in **`monag144/GPT-Windows-Relay`**. **Branch policy (the Director, 2026-12-22): work on `main` only and pull from `main`. No feature or work branches.** Older text below that names `wip/windows-relay-rebuilt-resynced-2047-101026` or `fix/pce18-native-send-smart-scroll-20261215` as the working branch is historical. Time is the source of truth: the newest dated file wins. Current to-do: [WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md](docs/roadmap/WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md).
 
 **October 12 verified installation:** the operator loaded and successfully executed from `GPT-Windows-Relay-Main-Build/windows-relay/` using that directory's `extension-persistent/` Firefox add-on v0.3.18. No legacy Client tree is the verified deployed source. See the [dated live execution checkpoint](docs/releases/WINDOWS_RELAY_LIVE_EXECUTION_CHECKPOINT_2026-10-12.md). Historical Client paths are not installation instructions.
 

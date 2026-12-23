@@ -1,6 +1,6 @@
 # Windows Relay native relay to-do — 2026-12-22
 
-**Written:** 2026-12-22 20:33 PST (2026-12-23T0433Z). **Branch:** `fix/pce18-native-send-smart-scroll-20261215` at `b030613`. **Rule:** time is the source of truth. Where this file and an older dated file disagree, the newer date wins, and a claim is only as current as its stamp.
+**Written:** 2026-12-22 20:33 PST (2026-12-23T0433Z). **Branch:** written on `fix/pce18-native-send-smart-scroll-20261215` at `b030613`, merged into `main` at `aaed995` on 2026-12-22. Branch policy from 2026-12-22 21:49 PST: work on `main` only, pull from `main`, no work branches. **Rule:** time is the source of truth. Where this file and an older dated file disagree, the newer date wins, and a claim is only as current as its stamp.
 
 This is the top-of-list work for the native desktop relay (foreground app, UI Automation, cmd/PowerShell/Python). It replaces nothing by deletion. The 2026-10-09 backlog is Firefox/ChatGPT-browser era and is marked superseded for the native path. This file is kept in the repo, not in GitHub issues.
 
