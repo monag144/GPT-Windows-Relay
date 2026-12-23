@@ -311,18 +311,21 @@ def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
     if proc.returncode:
         raise RuntimeError("UIA_SCANNER_EXIT_%s: %s" % (proc.returncode, proc.stderr[-300:]))
     if require_app:
-        # At Windows sign-in the ChatGPT app/editor can start later than the
-        # engine. Never treat an absent app as an empty accepted baseline:
+        # At Windows sign-in the foreground command app can start later than
+        # the engine. Never treat an absent app as an empty accepted baseline:
         # old packets could otherwise be mistaken for newly issued commands.
         report = set(proc.stdout.splitlines())
-        ready = "CHATGPT_APP_FOUND=True" in report
+        # Foreground-app scanning is the canonical path.  Accept the legacy
+        # marker only while upgrading an already-installed scanner.
+        ready = ("FOREGROUND_APP_FOUND=True" in report or
+                 "CHATGPT_APP_FOUND=True" in report)
         document_rows = [x for x in report if x.startswith("DOCUMENT_READS=")]
         try:
             documents = int(document_rows[0].partition("=")[2]) if len(document_rows) == 1 else 0
         except ValueError:
             documents = 0
         if not ready or documents < 1:
-            raise RuntimeError("NATIVE_CHATGPT_APP_NOT_READY")
+            raise RuntimeError("NATIVE_FOREGROUND_APP_NOT_READY")
     items = []
     current_id = None
     for line in proc.stdout.splitlines():
@@ -1446,7 +1449,7 @@ def runner():
                             note("NATIVE_DELIVERY_LAUNCH_FAILED=" + type(exc).__name__)
             # Read-only scanner runs while an outbound sender is recovering.
             forward_report = dict(forward_activity)
-            runner_stage = "SCANNING_CHATGPT_APP"
+            runner_stage = "SCANNING_FOREGROUND_APP"
             try:
                 cfg = configuration()
                 read_started = time.monotonic()
@@ -1499,16 +1502,17 @@ def runner():
                               last_read_scan_ms=read_elapsed_ms,
                               runner_error_type=None, runner_error_stage=None)
             except RuntimeError as exc:
-                if str(exc) == "NATIVE_CHATGPT_APP_NOT_READY":
+                if str(exc) in {"NATIVE_FOREGROUND_APP_NOT_READY", "NATIVE_CHATGPT_APP_NOT_READY"}:
                     baseline_ready = False
                     # The independent text route can continue; unavailable
-                    # ChatGPT must not make the entire courier appear stopped.
+                    # A missing foreground command app must not make the
+                    # entire courier appear stopped.
                     pending_phase = (json.loads(STATUS.read_text(encoding="utf-8"))
                                      if STATUS.is_file() else {})
                     phase = ("AWAITING_TEXT_FIELD"
                              if pending_phase.get("phase") == "AWAITING_TEXT_FIELD"
-                             else "FORWARDING_NO_CHATGPT" if forward_report["active"]
-                             else "WAITING_FOR_CHATGPT_APP")
+                             else "FORWARDING_NO_FOREGROUND_APP" if forward_report["active"]
+                             else "WAITING_FOR_FOREGROUND_APP")
                     status_update(pid=os.getpid(), phase=phase,
                                   runner_error_type=None, runner_error_stage=None)
                 else:
