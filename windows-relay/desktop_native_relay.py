@@ -1537,7 +1537,11 @@ def runner():
                               runner_error_type=None, runner_error_stage=None)
             except RuntimeError as exc:
                 if str(exc) in {"NATIVE_FOREGROUND_APP_NOT_READY", "NATIVE_CHATGPT_APP_NOT_READY"}:
-                    baseline_ready = False
+                    # Do NOT reset baseline_ready here. A not-ready read (for
+                    # example when the HUD is in front) must not make the next
+                    # good read treat every packet on screen as new context.
+                    # The baseline is set at startup and when Auto Read turns on,
+                    # and on a window change via foreground_change_rebaselines.
                     # The independent text route can continue; unavailable
                     # A missing foreground command app must not make the
                     # entire courier appear stopped.

@@ -68,6 +68,11 @@ class ForegroundSwitchBaselineTests(unittest.TestCase):
         for name in ("openconsole", "notepad", "mintty", "windowsterminal"):
             self.assertIn(name, norm(scanner_list))
 
+    def test_not_ready_read_does_not_reset_the_baseline(self):
+        source = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
+        handler = source.split('if str(exc) in {"NATIVE_FOREGROUND_APP_NOT_READY"', 1)[1].split("pending_phase =", 1)[0]
+        self.assertNotIn("baseline_ready = False", handler)
+
     def test_runner_rebaselines_before_processing_new_packets(self):
         source = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
         switch = source.index("foreground_change_rebaselines(\n")
