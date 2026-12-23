@@ -57,6 +57,17 @@ class ForegroundSwitchBaselineTests(unittest.TestCase):
         self.assertIn("FOREGROUND_WINDOW_HANDLE=", source)
         self.assertIn("NativeWindowHandle", source)
 
+    def test_scanner_and_sender_exclude_the_same_process_names(self):
+        import re
+        scan = (ROOT / "tools" / "Watch-ChatGPT-ActionCandidates.ps1").read_text(encoding="utf-8")
+        send = (ROOT / "tools" / "Send-Foreground-TextResult.ps1").read_text(encoding="utf-8")
+        scanner_list = re.search(r"Find-ForegroundCommandWindow \{.*?-match '\^\((?P<l>[^)]*)\)\$'", scan, re.S).group("l")
+        sender_list = re.search(r"function Test-ChatAppProcessName.*?-notmatch '\^\(\?i:(?P<l>[^)]*)\)\$'", send, re.S).group("l")
+        norm = lambda s: {x.replace("\\", "").lower() for x in s.split("|")}
+        self.assertEqual(norm(scanner_list), norm(sender_list))
+        for name in ("openconsole", "notepad", "mintty", "windowsterminal"):
+            self.assertIn(name, norm(scanner_list))
+
     def test_runner_rebaselines_before_processing_new_packets(self):
         source = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
         switch = source.index("foreground_change_rebaselines(\n")

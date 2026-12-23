@@ -56,7 +56,7 @@ class WindowsActionProtocolTests(unittest.TestCase):
         self.assertIn('GetForegroundWindow',source)
         self.assertIn('FOREGROUND_APP_FOUND=',source)
         self.assertIn("'ControlType.Text','ControlType.Edit','ControlType.Document'",source)
-        self.assertIn('WindowsTerminal',source)
+        self.assertIn('windowsterminal',source.lower())
 
     def packet(self, opening, closing):
         return opening + '''

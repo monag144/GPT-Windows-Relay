@@ -94,7 +94,8 @@ function Find-ForegroundCommandWindow {
         if($pidValue -le 0){return $null}
         $proc=Get-Process -Id $pidValue -ErrorAction SilentlyContinue
         if($null -eq $proc){return $null}
-        if($proc.ProcessName -match '^(cmd|conhost|powershell|pwsh|WindowsTerminal|wt)$'){return $null}
+        # Same exclusion list as Send-Foreground-TextResult.ps1 (Test-ChatAppProcessName).
+        if($proc.ProcessName -match '^(cmd|conhost|powershell|powershell_ise|pwsh|windowsterminal|wt|openconsole|mintty|bash|wsl|wslhost|notepad|notepad\+\+|wordpad)$'){return $null}
         return $item
     }catch{$counts.errors++;return $null}
 }
