@@ -156,18 +156,22 @@ class CourierCoordinatorTests(unittest.TestCase):
 
     def test_go_ready_without_chatgpt_process_for_foreground_target(self):
         courier.PROFILE.write_text('{"version":1,"runtime":"native-desktop"}', encoding="utf-8")
-        ready={"native_running":True,"native_armed":True,"native_off":False,
-               "phase":"WAITING_FOR_CHATGPT_APP","delivery_blocked":False,"runner_error_type":None}
-        with mock.patch.object(courier,"IS_WINDOWS",True), \
-             mock.patch("desktop_native_relay.configuration",return_value={"off":False,"armed":True}), \
-             mock.patch("desktop_native_relay.launch_runner_if_absent") as launch, \
-             mock.patch("desktop_native_relay.get_status",return_value=ready), \
-             mock.patch("builtins.print") as output:
-            self.assertEqual(courier.go(),0)
-        launch.assert_called_once()
-        messages=[str(x.args[0]) for x in output.call_args_list]
-        self.assertIn("COURIER_GO=NATIVE_RUNTIME_READY",messages)
-        self.assertNotIn("COURIER_GO=WAITING_FOR_DESTINATION",messages)
+        # Current names, then those of a runner started before the rename.
+        for phase in ("WAITING_FOR_FOREGROUND_APP","FORWARDING_NO_FOREGROUND_APP",
+                      "WAITING_FOR_CHATGPT_APP","FORWARDING_NO_CHATGPT"):
+            ready={"native_running":True,"native_armed":True,"native_off":False,
+                   "phase":phase,"delivery_blocked":False,"runner_error_type":None}
+            with self.subTest(phase=phase), \
+                 mock.patch.object(courier,"IS_WINDOWS",True), \
+                 mock.patch("desktop_native_relay.configuration",return_value={"off":False,"armed":True}), \
+                 mock.patch("desktop_native_relay.launch_runner_if_absent") as launch, \
+                 mock.patch("desktop_native_relay.get_status",return_value=ready), \
+                 mock.patch("builtins.print") as output:
+                self.assertEqual(courier.go(),0)
+                launch.assert_called_once()
+                messages=[str(x.args[0]) for x in output.call_args_list]
+                self.assertIn("COURIER_GO=NATIVE_RUNTIME_READY",messages)
+                self.assertNotIn("COURIER_GO=WAITING_FOR_DESTINATION",messages)
 
     def test_go_distinguishes_running_executor_from_durable_held_outbound(self):
         courier.PROFILE.write_text('{"version":1,"runtime":"native-desktop"}', encoding="utf-8")

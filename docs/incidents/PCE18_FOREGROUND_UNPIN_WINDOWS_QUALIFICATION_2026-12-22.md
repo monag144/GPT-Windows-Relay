@@ -2,7 +2,15 @@
 
 **Date:** 2026-12-22 (America/Los_Angeles)
 **Branch / commit tested:** `fix/pce18-native-send-smart-scroll-20261215` @ `20d57b0`, fast-forwarded from `eec7aaa`
-**Verdict:** NOT QUALIFIED. Three new test failures. Runner and HUD were not restarted, and no canary was run.
+**Verdict:** Still NOT QUALIFIED for deployment. The three new test failures are fixed (see Fix below), and the full suite passes on Windows. Finding 2 is open. The runner and HUD were not restarted, and no canary was run.
+
+## Fix (second commit)
+
+- `command_courier.py` (`go`), `hud.py` (status text and GO readiness) now accept the renamed phases `WAITING_FOR_FOREGROUND_APP` and `FORWARDING_NO_FOREGROUND_APP`. The old names are still accepted, for a runner started before the rename.
+- The three tests were updated to the new names. The GO test now runs all four phase names, not just a text match.
+- Full suite on Windows after the fix: 711 tests, all passing (run as four parallel parts; totals match).
+
+Findings 1 and 3 are addressed by this fix only for the phase names. Finding 3 (the scanner's block list and its text-box reads) is not changed.
 
 ## Tests (Windows, from `windows-relay`)
 
@@ -39,11 +47,14 @@ All 14 failures listed in the 2026-12-15 checkpoint now pass on Windows, includi
 
 ## Not done
 
+- Finding 2 (stale packets can run when a new app comes forward): no change made. This needs a decision before the armed runner is used with Auto Read on.
+- Finding 3 (scanner block list differs from sender list): no change made.
+
 - Canaries: exactly-once run and same-chat result in a non-ChatGPT app; terminal packet ignored; no re-execution after restart. They need the new runner, which was not started because of the new failures.
 - Restart of the native runner and HUD.
 
 ## Next
 
-1. Teach `command_courier.py` and `hud.py` the new phase names, keep accepting the old ones, and update the three tests.
-2. Decide how to handle finding 2 before running the new runner armed with Auto Read on.
-3. Re-run the full suite, then the restart and canaries.
+1. Decide how to handle finding 2 before running the new runner armed with Auto Read on.
+2. Align the scanner's block list with the sender's (finding 3).
+3. Restart and canaries, then update this report.

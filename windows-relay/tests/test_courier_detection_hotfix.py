@@ -24,7 +24,7 @@ class CourierDetectionHotfixTests(unittest.TestCase):
         response=SimpleNamespace(returncode=0,stdout="CHATGPT_APP_FOUND=True\nDOCUMENT_READS=0\n",stderr="")
         with mock.patch.object(native.shutil,"which",return_value="powershell.exe"), \
              mock.patch.object(native.subprocess,"run",return_value=response):
-            with self.assertRaisesRegex(RuntimeError,"NATIVE_CHATGPT_APP_NOT_READY"):
+            with self.assertRaisesRegex(RuntimeError,"NATIVE_FOREGROUND_APP_NOT_READY"):
                 native.read_scan(require_app=True)
         scanner=(ROOT/"tools"/"Watch-ChatGPT-ActionCandidates.ps1").read_text(encoding="utf-8")
         self.assertLess(scanner.index("$value=[string]$tp.DocumentRange.GetText(-1)"),

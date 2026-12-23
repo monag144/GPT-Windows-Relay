@@ -236,8 +236,8 @@ def native_snapshot():
         }
         phase_line='Output queued • '+waiting_reasons.get(stage,'waiting for text field')
         if stage:exact+='\nOUTPUT PROBE: '+stage
-    elif phase=='WAITING_FOR_CHATGPT_APP':
-        phase_line='Reader waiting for ChatGPT'
+    elif phase in ('WAITING_FOR_FOREGROUND_APP','WAITING_FOR_CHATGPT_APP'):
+        phase_line='Reader waiting for a readable app'
     elif outstanding_count:
         phase_line=str(outstanding_count)+' pending or unresolved deliveries'
     elif delivery_phase in ('SUBMITTED','TEXT_INSERTED','ABORTED'):
@@ -252,7 +252,7 @@ def native_snapshot():
         'title_phase':title,
         'backend':('Native '+('ONLINE' if live else 'OFFLINE')+' • '+('OFF' if off else ('ARMED' if armed else 'DISARMED'))),
         'browser':('Text routes ACTIVE • foreground destination optional'
-                   if phase=='FORWARDING_NO_CHATGPT' else
+                   if phase in ('FORWARDING_NO_FOREGROUND_APP','FORWARDING_NO_CHATGPT') else
                    'Foreground text field • auto-detect • no configured input'),
         'phase':phase_line,
         'action':'CURRENT '+aid if phase=='EXECUTING' else 'LAST '+aid,
@@ -1381,6 +1381,7 @@ def run_ui():
                                 activebackground="#137333" if armed else "#1967d2")
             destination_ready=(snap.get("native_phase") in
                                ("BASELINED","IDLE","EXECUTING","DELIVERING",
+                                "FORWARDING_NO_FOREGROUND_APP","WAITING_FOR_FOREGROUND_APP",
                                 "FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",
                                 "WAITING_FOR_CHATGPT_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"))
             go_btn.configure(text="GO…" if go_state["busy"] else

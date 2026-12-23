@@ -282,13 +282,13 @@ class TextForwarderTests(unittest.TestCase):
         self.assertLess(forward, scan)
         self.assertLess(worker, scan)
         self.assertIn("name=\"command-courier-text-forwarder\"", native)
-        self.assertIn('else "FORWARDING_NO_CHATGPT" if forward_report["active"]', native)
+        self.assertIn('else "FORWARDING_NO_FOREGROUND_APP" if forward_report["active"]', native)
         self.assertIn('if policy["armed"] and policy["auto_send"]:', native)
         self.assertIn("NATIVE_TEXT_ROUTE_ERROR=", native)
         hud = (ROOT / "hud.py").read_text(encoding="utf-8")
         self.assertIn("Text routes ACTIVE • foreground destination optional", hud)
         coordinator = (ROOT / "command_courier.py").read_text(encoding="utf-8")
-        self.assertIn('"FORWARDING_NO_CHATGPT"', coordinator)
+        self.assertIn('"FORWARDING_NO_FOREGROUND_APP"', coordinator)
 
 
 if __name__ == "__main__":

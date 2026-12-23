@@ -280,13 +280,13 @@ class CourierHudStartupTests(unittest.TestCase):
             with mock.patch.object(native, "SCANNER", scanner), \
                  mock.patch.object(native.shutil, "which", return_value="powershell.exe"), \
                  mock.patch.object(native.subprocess, "run", side_effect=[empty, ready]):
-                with self.assertRaisesRegex(RuntimeError, "NATIVE_CHATGPT_APP_NOT_READY"):
+                with self.assertRaisesRegex(RuntimeError, "NATIVE_FOREGROUND_APP_NOT_READY"):
                     native.read_scan(require_app=True)
                 self.assertEqual(native.read_scan(require_app=True), [])
         source = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
         self.assertIn("baseline_ready = False", source)
-        self.assertIn('else "FORWARDING_NO_CHATGPT" if forward_report["active"]', source)
-        self.assertIn('else "WAITING_FOR_CHATGPT_APP")', source)
+        self.assertIn('else "FORWARDING_NO_FOREGROUND_APP" if forward_report["active"]', source)
+        self.assertIn('else "WAITING_FOR_FOREGROUND_APP")', source)
         self.assertIn('baseline_ready = False', source)
         self.assertIn("candidates = read_scan(require_app=True)", source)
 

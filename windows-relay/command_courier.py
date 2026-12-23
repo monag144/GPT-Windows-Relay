@@ -175,8 +175,10 @@ def go() -> int:
         print("COURIER_GO=WAITING_FOR_DESTINATION")
         return 0
     if phase not in {"BASELINED", "IDLE", "EXECUTING", "DELIVERING",
-                     "FORWARDING_NO_CHATGPT", "AWAITING_TEXT_FIELD",
-                     "WAITING_FOR_CHATGPT_APP"}:
+                     "FORWARDING_NO_FOREGROUND_APP", "WAITING_FOR_FOREGROUND_APP",
+                     "AWAITING_TEXT_FIELD",
+                     # Names reported by a runner started before the rename.
+                     "FORWARDING_NO_CHATGPT", "WAITING_FOR_CHATGPT_APP"}:
         raise RuntimeError("COURIER_GO_UNVERIFIED_RUNTIME_PHASE")
     print("COURIER_GO=NATIVE_RUNTIME_READY")
     return 0

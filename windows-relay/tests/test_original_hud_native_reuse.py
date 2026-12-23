@@ -153,7 +153,8 @@ class OriginalHUDReuseTests(unittest.TestCase):
         self.assertIn('go_results.put(("held",None))',HUD)
         ready_check=HUD.split('destination_ready=(snap.get("native_phase") in',1)[1].split('go_btn.configure(',1)[0]
         for phase in ("IDLE","FORWARDING_NO_CHATGPT","AWAITING_TEXT_FIELD",
-                      "WAITING_FOR_CHATGPT_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"):
+                      "WAITING_FOR_CHATGPT_APP","FORWARDING_NO_FOREGROUND_APP",
+                      "WAITING_FOR_FOREGROUND_APP","DELIVERY_BLOCKED","DELIVERY_UNCERTAIN"):
             self.assertIn('"'+phase+'"',ready_check)
         self.assertIn('bg="#188038" if armed and not snap.get("native_off") else "#3c4043"',HUD)
         self.assertIn("Delivery paused • operator action required",HUD)
