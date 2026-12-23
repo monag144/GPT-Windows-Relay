@@ -10,6 +10,8 @@ Labels: **observed** = seen on the PC or in the repo today. **code** = read in s
 
 1. **Live qualification b to f.** Each needs a fresh canary packet shown in the app, with the operator at the screen.
    - b: packet appears while another window is in front, then the operator switches to it. Must not run. Evidence line: `NATIVE_FOREGROUND_CHANGED_BASELINE=`.
+     - **2026-12-22 22:40 PST, live, runner pid 35988 (code at `26038ec`): did NOT pass.** Packet `CLAUDE-RELAY-TEST-20261222-004` was posted while the operator was meant to be in Firefox. It ran 3 to 4 seconds later (06:40:50Z), and the runner log `native-runner-2026-12-22-223038.log` has no `NATIVE_FOREGROUND_CHANGED_BASELINE` line. Observed. Whether the operator was really in Firefox is not proven.
+     - Likely cause (inference, from `read_scan_with_window` and the loop): the window handle is only tracked on a successful read. If the other window is not readable (no foreground app found, or no document text), the read is discarded as not ready and the last handle stays Claude's. Returning to Claude then looks like no switch, so a packet that arrived meanwhile runs. Fix: track the foreground handle on every pass, readable or not, and rebaseline on any change.
    - c: packet shown in a terminal (cmd, PowerShell, Windows Terminal, OpenConsole) is not read.
    - d: packet shown in Notepad never gets Enter or Send.
    - e: restart the relay with an old packet still on screen. No replay.
