@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, base64, binascii, copy, hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, xml.etree.ElementTree as ET
+import argparse, base64, binascii, copy, hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, xml.etree.ElementTree as ET, ctypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,13 +9,25 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 VERSION=1
-OPEN='[GPT_WINDOWS_ACTION]'; CLOSE='[/GPT_WINDOWS_ACTION]'
-RO='[GPT_WINDOWS_RESULT]'; RC='[/GPT_WINDOWS_RESULT]'
+OPEN='[Windows_Command]'; CLOSE='[/Windows_Command]'
+# Preserve the action tags used by existing senders and saved conversations.
+ACTION_TAGS=(
+    (OPEN,CLOSE),
+    ('[WINDOWS_COMMAND]','[/WINDOWS_COMMAND]'),
+    ('[WINDOWS_ACTION]','[/WINDOWS_ACTION]'),
+    ('[Windows_Action]','[/Windows_Action]'),
+    ('[GPT_WINDOWS_ACTION]','[/GPT_WINDOWS_ACTION]'),
+)
+RO='[WINDOWS_RESULT]'; RC='[/WINDOWS_RESULT]'
+RESULT_TAGS=((RO,RC),('[GPT_WINDOWS_RESULT]','[/GPT_WINDOWS_RESULT]'))
 SANDWICH_REMINDER='Reply to this with the sandwich technique'
-OPERATION_DISCIPLINE_REMINDER='Before the next operation: read roadmap, established facts, incident logs, and engineering log; prove net-new progress; log failures/manual rescues; update the development log; preserve rollback before mutation; check the PCE8 operation budget and PCE9 rotation; do not repeat a disproven approach.'
 ID_RE=re.compile(r'^[A-Za-z0-9._:-]{1,128}$')
 BROWSER_ID_RE=re.compile(r'^[A-Za-z0-9._-]{1,64}$')
-PACKET_RE=re.compile(re.escape(OPEN)+r'\s*(\{.*?\})\s*'+re.escape(CLOSE),re.DOTALL)
+PACKET_RE=re.compile(
+    r'(?:'+r'|'.join(
+        re.escape(opening)+r'\s*(\{.*?\})\s*'+re.escape(closing)
+        for opening,closing in ACTION_TAGS
+    )+r')', re.DOTALL)
 MAX_CMD=20000; MAX_OUT=30000; PREVIEW_OUT=1800; PREVIEW_ERR=1200; MAX_TIMEOUT=300; DEFAULT_PORT=8766
 MAX_MISSION_TEXT=60000; MAX_PENDING_MISSIONS=8
 BROWSER_HEARTBEAT_TTL_SECONDS=45.0
@@ -23,6 +35,14 @@ MANAGED_SCREENSHOT_RE=re.compile(r'^screenshot-[0-9]{8}T[0-9]{6}-[0-9]{9}\.png$'
 
 class RelayError(Exception): pass
 class PacketError(RelayError): pass
+
+def split_result_envelope(wire:str)->tuple[str,str,str]:
+    """Accept older saved frames while newly formatted results use WINDOWS_RESULT."""
+    frame=wire.strip()
+    for opening,closing in RESULT_TAGS:
+        if frame.startswith(opening) and frame.endswith(closing):
+            return opening,closing,frame[len(opening):-len(closing)].strip()
+    raise RelayError('invalid result envelope')
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
 def cfg_dir(): return Path(os.environ.get('APPDATA',Path.home()/'.config'))/'GPTWindowsRelay'
@@ -69,10 +89,13 @@ class Action:
     def hash(self): return hashlib.sha256(self.canonical.encode()).hexdigest()
 
 def extract(text:str)->Action:
-    start=text.find(OPEN); end=text.rfind(CLOSE)
-    if start<0 or end<0 or end<=start: raise PacketError('expected exactly one GPT_WINDOWS_ACTION packet')
-    if text[:start].strip() or text[end+len(CLOSE):].strip(): raise PacketError('unexpected text outside GPT_WINDOWS_ACTION packet')
-    body=text[start+len(OPEN):end].strip()
+    frame=text.strip()
+    for opening,closing in ACTION_TAGS:
+        if frame.startswith(opening) and frame.endswith(closing):
+            body=frame[len(opening):-len(closing)].strip()
+            break
+    else:
+        raise PacketError('expected one complete [Windows_Command] packet with matching tags')
     try: p=json.loads(body)
     except json.JSONDecodeError as e: raise PacketError(f'invalid JSON: {e}') from e
     if not isinstance(p,dict): raise PacketError('packet JSON must be an object')
@@ -107,13 +130,17 @@ def extract(text:str)->Action:
 
 class State:
     def __init__(self,path:Path):
-        self.path=path; self.lock=threading.Lock(); self.browser_seen={}; self.browser_integration={}; self.mission_journal_path=path.with_name('consumer-mission-journal.jsonl'); self.mission_journal_lock=threading.Lock(); self.data={'version':1,'armed':True,'processed':{},'missions':[],'active_action':None,'last_action':None,'updated_at':now()}; self.load()
+        self.path=path; self.lock=threading.Lock(); self.browser_seen={}; self.browser_integration={}; self.mission_journal_path=path.with_name('consumer-mission-journal.jsonl'); self.mission_journal_lock=threading.Lock(); self.data={'version':1,'armed':False,'conversation_lock_enabled':False,'conversation_lock_epoch':0,'processed':{},'missions':[],'active_action':None,'last_action':None,'updated_at':now()}; self.load()
     def load(self):
         if self.path.exists():
             self.data=json.loads(self.path.read_text(encoding='utf-8'))
             if self.data.get('version')!=1 or not isinstance(self.data.get('processed'),dict): raise RelayError('corrupt state file')
         missions=self.data.setdefault('missions',[])
         if not isinstance(missions,list) or any(not isinstance(x,dict) for x in missions): raise RelayError('corrupt mission queue')
+        # Opt-in conversation lock: old persisted states are OFF by default.
+        self.data.setdefault('conversation_lock_enabled',False)
+        if type(self.data['conversation_lock_enabled']) is not bool: raise RelayError('invalid_conversation_lock_setting')
+        self.data.setdefault('conversation_lock_epoch',0)
         self.data.setdefault('stop_generation',0)
         self.data.setdefault('browser_quiesced_generation',0)
         owner=self.data.setdefault('outbound_owner','browser')
@@ -129,7 +156,7 @@ class State:
         self.data.setdefault('last_action',None)
         outbound=self.data.setdefault('outbound_deliveries',{})
         if not isinstance(outbound,dict) or any(not isinstance(k,str) or not isinstance(v,dict) for k,v in outbound.items()): raise RelayError('corrupt outbound delivery state')
-        valid_phases={'READY','SUBMITTING','PRE_SUBMIT_FAILED','SUBMITTED','SUBMIT_UNCERTAIN'}
+        valid_phases={'READY','SUBMITTING','PRE_SUBMIT_FAILED','SUBMITTED','SUBMIT_UNCERTAIN','SEND_PENDING','TEXT_INSERTED','ABORTED'}
         for delivery in outbound.values():
             phase=delivery.get('phase')
             if phase not in valid_phases: raise RelayError('corrupt outbound delivery phase')
@@ -138,7 +165,8 @@ class State:
                 delivery['updated_at']=now()
                 delivery['restart_recovery']='interrupted_while_submitting'
         self.data['active_action']=None
-        self.data['armed']=True; self.save()
+        # Preserve persisted STOP/disarmed state across restart; never arm implicitly.
+        self.data.setdefault('armed',False); self.save()
     def save(self): atomic_json(self.path,self.data)
     def _mutate_and_save(self,mutate):
         before=copy.deepcopy(self.data)
@@ -163,6 +191,36 @@ class State:
                 self.data['armed']=v; self.data['updated_at']=now()
             self._mutate_and_save(mutate)
             return generation
+    @property
+    def conversation_lock_enabled(self):
+        return self.data.get('conversation_lock_enabled') is True
+    def set_conversation_lock(self, enabled:bool):
+        if type(enabled) is not bool: raise RelayError('conversation_lock_setting_invalid')
+        with self.lock:
+            if self.data.get('active_action'): raise RelayError('conversation_lock_change_while_action_active')
+            def mutate():
+                self.data['conversation_lock_enabled']=enabled
+                self.data['conversation_lock_epoch']=int(self.data.get('conversation_lock_epoch',0) or 0)+1
+                # Enabling ALWAYS requires fresh operator owner approval.
+                self.data.pop('conversation_owner',None)
+                self.data['updated_at']=now()
+            self._mutate_and_save(mutate)
+            return self.data['conversation_lock_epoch']
+
+    def bind_conversation_owner(self, owner):
+        if (not isinstance(owner,dict) or not isinstance(owner.get('conversation_key'),str)
+            or not owner['conversation_key'].startswith('https://chatgpt.com/')
+            or not isinstance(owner.get('session'),str) or not owner['session']
+            or type(owner.get('tab_id')) is not int or owner['tab_id']<=0):
+            raise RelayError('conversation_owner_invalid')
+        with self.lock:
+            before=copy.deepcopy(self.data)
+            try:
+                self.data['conversation_owner']={'conversation_key':owner['conversation_key'],'session':owner['session'],'tab_id':owner['tab_id'],'bound_at':now(),'authorization':'operator'}
+                self.save()
+            except Exception:
+                self.data=before
+                raise
 
     def ack_browser_quiesced(self,generation):
         if type(generation) is not int or generation<=0: return False
@@ -182,6 +240,35 @@ class State:
         v=self.data['processed'].get(aid); return v if isinstance(v,dict) else None
     def outbound_lookup(self,aid):
         v=self.data.get('outbound_deliveries',{}).get(aid); return copy.deepcopy(v) if isinstance(v,dict) else None
+    def packet_execution_status(self,aid):
+        """Return packet-specific durable state without reconstructing or replaying it.
+
+        The browser supervisor uses this before reloading a stuck scanner.  A
+        missing record is the only state that proves the backend has not
+        reserved or completed this exact packet.  Everything else is retained
+        as execution/delivery evidence and blocks browser-side recovery.
+        """
+        with self.lock:
+            processed=self.data.get('processed',{}).get(aid)
+            delivery=self.data.get('outbound_deliveries',{}).get(aid)
+            if not isinstance(processed,dict):
+                return {'id':aid,'state':'NO_EXECUTION','replay_allowed':False}
+            status=str(processed.get('status') or 'UNKNOWN')
+            identity={
+                'id':aid,
+                'payload_hash':processed.get('payload_hash'),
+                'status':status,
+                'saved_result_path':processed.get('saved_result_path'),
+            }
+            if isinstance(delivery,dict):
+                identity['delivery_phase']=delivery.get('phase')
+                identity['wire_result_path']=delivery.get('wire_result_path')
+            return {
+                'id':aid,
+                'state':'EXECUTING' if status=='INFLIGHT' else 'EXECUTION_CONFIRMED',
+                'replay_allowed':False,
+                'identity':identity,
+            }
     def list_claimable_outbound_ids(self):
         # Read-only discovery for the dormant Windows outbound worker.
         # Persisted JSON key order is not a delivery ordering contract, so
@@ -197,8 +284,95 @@ class State:
                 eligible.append((str(delivery.get('created_at') or ''),aid))
             eligible.sort(key=lambda item:(item[0],item[1]))
             return [aid for _,aid in eligible]
+    def list_claimable_submit_retries(self):
+        """Only drafts with verified zero prior Send attempts may auto-submit."""
+        with self.lock:
+            if not self.armed or self.outbound_owner!='windows': return []
+            eligible=[]
+            for aid,d in self.data.get('outbound_deliveries',{}).items():
+                if not isinstance(aid,str) or not isinstance(d,dict): continue
+                if d.get('phase') not in {'SEND_PENDING'}: continue
+                if d.get('has_attachments') is not False: continue
+                if int(d.get('submit_only_attempt_count',0) or 0)>=1: continue
+                eligible.append((str(d.get('created_at') or ''),aid))
+            return [aid for _,aid in sorted(eligible)]
+
+    def claim_submit_only_retry(self,aid:str,*,manual=False):
+        """One durable button press allowance for SEND_PENDING, never input or EXEC."""
+        with self.lock:
+            old=None
+            def mutate():
+                nonlocal old
+                d=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(d,dict) or d.get('phase') not in ({'SEND_PENDING','SUBMIT_UNCERTAIN'} if manual else {'SEND_PENDING'}):
+                    raise RelayError('outbound result not eligible for send-only retry')
+                if not manual and int(d.get('submit_only_attempt_count',0) or 0)>=1:
+                    raise RelayError('send-only retry limit reached')
+                old=d['phase']
+                d['retry_origin_phase']=old
+                if manual: d['manual_send_count']=int(d.get('manual_send_count',0))+1
+                d['submit_only_attempt_count']=1
+                d['phase']='SUBMITTING'
+                d['updated_at']=now()
+            self._mutate_and_save(mutate)
+            return old
+
+    def finish_submit_only_retry(self,aid:str,phase:str,*,no_target:bool=False,stage:str='',restore_ready:bool=False):
+        """Reconcile one UIA-only button attempt; no re-press or re-execution."""
+        if phase not in {'SUBMITTED','SUBMIT_UNCERTAIN','SEND_PENDING'}:
+            raise RelayError('invalid send-only retry outcome')
+        if restore_ready and (no_target or stage!='SUBMIT_ONLY_RESTORE_READY'):
+            raise RelayError('invalid saved-result restoration evidence')
+        with self.lock:
+            outcome=None
+            def mutate():
+                nonlocal outcome
+                d=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(d,dict) or d.get('phase')!='SUBMITTING':
+                    raise RelayError('send-only attempt not in progress')
+                origin=d.get('retry_origin_phase')
+                if origin not in {'SEND_PENDING','SUBMIT_UNCERTAIN'}:
+                    raise RelayError('send-only retry origin missing')
+                if restore_ready:
+                    d['phase']='READY'
+                    d['submit_only_attempt_count']=0
+                    d['last_send_only_deferral']='RESTORE_SAVED_RESULT'
+                    d['restore_count']=int(d.get('restore_count',0) or 0)+1
+                elif no_target:
+                    d['phase']=origin
+                    d['submit_only_attempt_count']=0
+                    d['last_send_only_deferral']='NO_VERIFIED_OWN_CHAT_DRAFT'
+                else:
+                    d['phase']=phase
+                    d['send_only_retry_stage']=stage[:80]
+                    d['send_only_retry_finished_at']=now()
+                d['updated_at']=now()
+                d.pop('retry_origin_phase',None)
+                outcome=copy.deepcopy(d)
+            self._mutate_and_save(mutate)
+            return outcome
+
+    def record_submit_only_evidence(self,aid:str,evidence:str):
+        """Identify a previously visible receipt, not a new auto-send."""
+        if evidence!='UIA_EXISTING_TRANSCRIPT_RECEIPT':
+            raise RelayError('unsupported submission evidence')
+        with self.lock:
+            def mutate():
+                d=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(d,dict) or d.get('phase')!='SUBMITTED':
+                    raise RelayError('submission evidence requires confirmed receipt')
+                d['reconciliation_evidence']=evidence
+                d['updated_at']=now()
+            self._mutate_and_save(mutate)
+
     def reserve(self,a:Action):
         with self.lock:
+            existing=self.data['processed'].get(a.id)
+            if existing is None:
+                existing=self.data.get('outbound_deliveries',{}).get(a.id)
+            if isinstance(existing,dict):
+                if existing.get('payload_hash')!=a.hash: raise RelayError('ID_COLLISION')
+                raise RelayError('ACTION_ALREADY_CLAIMED')
             def mutate():
                 started=now()
                 self.data['processed'][a.id]={'payload_hash':a.hash,'session':a.session,'status':'INFLIGHT','started_at':started}
@@ -232,7 +406,7 @@ class State:
                     removable=None
                     for candidate in self.data['processed']:
                         delivery=deliveries.get(candidate)
-                        if not isinstance(delivery,dict) or delivery.get('phase') in {'SUBMITTED','SUBMIT_UNCERTAIN'}:
+                        if not isinstance(delivery,dict) or delivery.get('phase') in {'SUBMITTED','SUBMIT_UNCERTAIN','SEND_PENDING','TEXT_INSERTED'}:
                             removable=candidate; break
                     if removable is None: break
                     self.data['processed'].pop(removable,None)
@@ -258,7 +432,7 @@ class State:
             return claimed
 
     def finish_outbound_delivery(self,aid:str,phase:str):
-        if phase not in {'PRE_SUBMIT_FAILED','SUBMITTED','SUBMIT_UNCERTAIN'}: raise RelayError('invalid outbound sender outcome')
+        if phase not in {'PRE_SUBMIT_FAILED','SUBMITTED','SUBMIT_UNCERTAIN','SEND_PENDING','TEXT_INSERTED'}: raise RelayError('invalid outbound sender outcome')
         with self.lock:
             finished=None
             def mutate():
@@ -271,6 +445,157 @@ class State:
                 finished=copy.deepcopy(delivery)
             self._mutate_and_save(mutate)
             return finished
+
+    def record_outbound_sender_diagnostic(self,aid:str,stage:str,error:str=''):
+        """Persist payload-free UIA delivery evidence per result, not globally."""
+        stage=str(stage or 'UNKNOWN')[:80]
+        error=str(error or '')[:160]
+        with self.lock:
+            def mutate():
+                d=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(d,dict):
+                    raise RelayError('delivery missing for diagnostic')
+                observed=now()
+                # Preserve distinct transitions so a later foreground
+                # deferral cannot erase the actual first delivery failure.
+                history=d.setdefault('sender_diagnostics',[])
+                if not isinstance(history,list):
+                    history=[]
+                    d['sender_diagnostics']=history
+                if not history or (history[-1].get('stage'),history[-1].get('error'))!=(stage,error):
+                    history.append({'stage':stage,'error':error,'observed_at':observed})
+                    if len(history)>32:
+                        del history[:-32]
+                d.setdefault('first_sender_stage',stage)
+                d.setdefault('first_sender_error',error)
+                d['last_sender_stage']=stage
+                d['last_sender_error']=error
+                d['last_sender_observed_at']=observed
+            self._mutate_and_save(mutate)
+
+    def defer_outbound_delivery(self,aid:str):
+        """No focused text field: return a zero-input attempt to READY.
+
+        This state transition never resends, executes, or discards the result.
+        The operator may focus any suitable editor and the runner will try
+        again without increasing the delivery-attempt count.
+        """
+        with self.lock:
+            def mutate():
+                delivery=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(delivery,dict) or delivery.get('phase')!='SUBMITTING':
+                    raise RelayError('outbound delivery is not submitting')
+                delivery['phase']='READY'
+                delivery['attempt_count']=max(0,int(delivery.get('attempt_count',0))-1)
+                delivery['updated_at']=now()
+                delivery['last_deferral']='AWAITING_FOREGROUND_TEXT_FIELD'
+                delivery.pop('submitting_at',None)
+            self._mutate_and_save(mutate)
+
+    def reconcile_outbound_receipt(self,aid:str,receipt:str,*,observed=False):
+        """Record an operator-confirmed ChatGPT receipt without resending.
+
+        Callers must verify the saved native outbox frame/receipt and ensure
+        the native runner is stopped before opening State.  Never create a
+        delivery or alter execution, attempt_count, or saved result paths.
+        """
+        if not ID_RE.fullmatch(aid): raise RelayError('invalid reconciliation action ID')
+        if not isinstance(receipt,str) or not re.fullmatch(r'NATIVE-RECEIPT-[0-9a-f]{32}',receipt):
+            raise RelayError('invalid native reconciliation receipt')
+        with self.lock:
+            delivery=self.data.get('outbound_deliveries',{}).get(aid)
+            processed=self.data.get('processed',{}).get(aid)
+            if not isinstance(delivery,dict): raise RelayError('outbound delivery unavailable')
+            if observed and delivery.get('phase')!='SUBMIT_UNCERTAIN':
+                raise RelayError('stale watchdog observation')
+            if observed and processed is None:
+                processed=delivery  # Execution cache can age out before the durable outbox.
+            if not isinstance(processed,dict) or not processed.get('saved_result_path'):
+                raise RelayError('saved execution result required for reconciliation')
+            if delivery.get('phase')=='SUBMITTED':
+                previous=delivery.get('reconciled_receipt')
+                if previous and previous!=receipt: raise RelayError('conflicting reconciliation receipt')
+                return copy.deepcopy(delivery)
+            if delivery.get('phase') not in {'PRE_SUBMIT_FAILED','SUBMIT_UNCERTAIN'}:
+                raise RelayError('outbound delivery phase not reconcilable')
+            def mutate():
+                timestamp=now()
+                delivery['phase']='SUBMITTED'
+                delivery['updated_at']=timestamp
+                delivery['reconciled_at']=timestamp
+                delivery['reconciled_receipt']=receipt
+                delivery['reconciliation_evidence']=('UIA_INDEPENDENT_COMPLETE_FRAME' if observed else
+                                                       'OPERATOR_CONFIRMED_CHATGPT_CONVERSATION_RECEIPT')
+            self._mutate_and_save(mutate)
+            return copy.deepcopy(delivery)
+
+    def force_clear_unresolved_deliveries(self,request_id:str,holds:dict|None=None,*,selection=None):
+        """Operator-requested terminal closure; preserve every execution/result.
+
+        Active SUBMITTING and confirmed SUBMITTED/TEXT_INSERTED deliveries are
+        never modified. Each result closed here remains in outbound history as
+        ABORTED with its prior phase, request ID, attempt count, and hold
+        evidence. Retrying the same request ID is idempotent after a crash.
+        """
+        if not re.fullmatch(r'[0-9a-f]{32}',request_id):
+            raise RelayError('invalid force-clear request ID')
+        if holds is None: holds={}
+        with self.lock:
+            changed=[]
+            def mutate():
+                deliveries=self.data.setdefault('outbound_deliveries',{})
+                stamp=now()
+                for aid,delivery in deliveries.items():
+                    if selection is not None and aid not in selection: continue
+                    if not isinstance(delivery,dict): continue
+                    if (delivery.get('phase')=='ABORTED'
+                            and delivery.get('force_clear_request_id')==request_id):
+                        changed.append(aid)  # Previous atomic write succeeded.
+                        continue
+                    if delivery.get('phase') not in {'READY','PRE_SUBMIT_FAILED','SUBMIT_UNCERTAIN','SEND_PENDING'}:
+                        continue
+                    old=delivery['phase']
+                    delivery['phase']='ABORTED'
+                    delivery['aborted_at']=stamp
+                    delivery['updated_at']=stamp
+                    delivery['force_clear_previous_phase']=old
+                    delivery['force_clear_disposition']='OPERATOR_DISCARDED_UNVERIFIED_DELIVERY'
+                    delivery['force_clear_request_id']=request_id
+                    hold=holds.get(aid)
+                    if isinstance(hold,dict):
+                        delivery['force_clear_hold_evidence']={
+                            k:hold[k] for k in ('stage','reason','held_utc')
+                            if isinstance(hold.get(k),str)
+                        }
+                    changed.append(aid)
+            self._mutate_and_save(mutate)
+            return sorted(changed)
+
+    def abort_outbound_delivery(self,aid:str):
+        """Terminally cancel a pre-submit delivery without touching execution."""
+        with self.lock:
+            aborted=None
+            def mutate():
+                nonlocal aborted
+                delivery=self.data.get('outbound_deliveries',{}).get(aid)
+                if not isinstance(delivery,dict) or delivery.get('phase') not in {'READY','PRE_SUBMIT_FAILED'}:
+                    raise RelayError('outbound delivery is not safely abortable')
+                delivery['phase']='ABORTED'; delivery['aborted_at']=now(); delivery['updated_at']=delivery['aborted_at']
+                aborted=copy.deepcopy(delivery)
+            self._mutate_and_save(mutate)
+            return aborted
+
+    def clear_pending_outbound_deliveries(self):
+        """Remove only unsent/pre-submit delivery records, never executions/results."""
+        with self.lock:
+            removed=[]
+            def mutate():
+                deliveries=self.data.setdefault('outbound_deliveries',{})
+                for aid,delivery in list(deliveries.items()):
+                    if isinstance(delivery,dict) and delivery.get('phase') in {'READY','PRE_SUBMIT_FAILED'}:
+                        removed.append(aid); del deliveries[aid]
+            self._mutate_and_save(mutate)
+            return sorted(removed)
 
     def journal_mission(self,mission_id:str,phase:str,**detail):
         if not isinstance(mission_id,str) or not ID_RE.fullmatch(mission_id): return
@@ -542,15 +867,16 @@ def present_result_mode(result_mode:str,r:dict[str,Any],saved_path:str)->dict[st
 def present_result(a:Action,r:dict[str,Any],saved_path:str)->dict[str,Any]:
     return present_result_mode(a.result_mode,r,saved_path)
 
-def _with_sandwich_reminder(value:Any)->str:
+def _with_sandwich_reminder(value:Any,action_id:Any=None)->str:
     text=str(value or '').rstrip()
     if text.endswith(SANDWICH_REMINDER):
         return text
-    return (text+'\n' if text else '')+OPERATION_DISCIPLINE_REMINDER+'\n'+SANDWICH_REMINDER
+    prefix=(text+'\n' if text else '')
+    return prefix+SANDWICH_REMINDER
 
 def result(r):
     presented=dict(r)
-    presented['stdout']=_with_sandwich_reminder(presented.get('stdout',''))
+    presented['stdout']=_with_sandwich_reminder(presented.get('stdout',''),presented.get('id'))
     return RO+'\n'+json.dumps(presented,indent=2,ensure_ascii=False)+'\n'+RC
 
 def materialize_outbound_result_file(state:State,aid:str)->dict[str,Any]:
@@ -577,7 +903,10 @@ def replay_saved_result(a:Action,prior:dict[str,Any])->str|None:
     presented['replayed']=True
     return result(presented)
 
-def process(packet:str,state:State):
+def process(packet:str,state:State,transport=None):
+    if transport is None:
+        raise RelayError('authenticated_transport_required')
+    validate_transport_identity(packet,transport.get('issuance'),transport.get('owner'),state)
     a=extract(packet); prior=state.lookup(a.id)
     if prior:
         same=prior.get('payload_hash')==a.hash
@@ -589,12 +918,55 @@ def process(packet:str,state:State):
         if replayed is not None:
             return replayed
         return result({'version':1,'platform':'windows','id':a.id,'session':a.session,'action':'EXEC','status':prior.get('status','DUPLICATE_IGNORED'),'exit_code':prior.get('exit_code'),'finished_at':prior.get('finished_at',now()),'stdout':'','stderr':'The command was previously processed, but its saved result is unavailable; it was not executed again.','prior':prior})
-    state.reserve(a)
+    if not state.armed:
+        return result({'version':1,'platform':'windows','id':a.id,'session':a.session,
+                       'action':'EXEC','status':'STOPPED','exit_code':None,
+                       'finished_at':now(),'stdout':'','stderr':'relay disarmed; no action reserved or executed'})
+    try:
+        state.reserve(a)
+    except RelayError as exc:
+        status='ID_COLLISION' if str(exc)=='ID_COLLISION' else 'DUPLICATE_INFLIGHT'
+        return result({'version':1,'platform':'windows','id':a.id,'session':a.session,
+                       'action':'EXEC','status':status,'exit_code':None,
+                       'finished_at':now(),'stdout':'','stderr':str(exc)})
     r=execute(a)
     saved_path=save_full_result(state,r)
     presented=present_result(a,r,saved_path)
     state.mark(a,presented)
     return read_outbound_wire_result(state,a.id)
+
+def validate_transport_identity(packet:str, issuance, owner, state:State):
+    """Validate extension-supplied transport metadata separately from packet JSON."""
+    if not isinstance(issuance,dict) or not isinstance(owner,dict): raise RelayError('transport_identity_missing')
+    a=extract(packet)
+    expected=hashlib.sha256(packet.encode()).hexdigest()
+    if issuance.get('id')!=a.id or issuance.get('packet_hash')!=expected: raise RelayError('issuance_packet_mismatch')
+    key=owner.get('conversation_key'); session=owner.get('session')
+    if not isinstance(key,str) or not key.startswith('https://chatgpt.com/') or not isinstance(session,str) or not session: raise RelayError('conversation_owner_invalid')
+    # Tab identity remains mandatory in either mode. The persistent owner match
+    # is optional; issuance, bearer auth and STOP are never optional.
+    tab_id=owner.get('tab_id')
+    if type(tab_id) is not int or tab_id<=0: raise RelayError('conversation_tab_mismatch')
+    if state.conversation_lock_enabled:
+        bound=state.data.get('conversation_owner')
+        if not isinstance(bound,dict) or bound.get('authorization')!='operator' or bound.get('conversation_key')!=key or bound.get('session')!=session: raise RelayError('conversation_owner_mismatch')
+        if type(bound.get('tab_id')) is not int or tab_id!=bound['tab_id']: raise RelayError('conversation_tab_mismatch')
+    if issuance.get('session')!=session or a.session!=session: raise RelayError('session_mismatch')
+    journal=state.path.with_name('issuance-journal.jsonl')
+    row={**issuance,'conversation_key':key,'session':session,'tab_id':tab_id,'backend_observed_at':now(),'backend_phase':'accepted'}
+    with state.lock:
+        journal.parent.mkdir(parents=True,exist_ok=True)
+        prior=[]
+        if journal.exists():
+            for line in journal.read_text(encoding='utf-8').splitlines():
+                try: prior.append(json.loads(line))
+                except Exception: raise RelayError('issuance_journal_corrupt')
+        for old in prior:
+            if old.get('id')==a.id and (old.get('packet_hash')!=expected or old.get('session')!=session or old.get('conversation_key')!=key or old.get('tab_id') not in (None,tab_id)): raise RelayError('issuance_identity_conflict')
+        if not any(old.get('id')==a.id for old in prior):
+            with journal.open('a',encoding='utf-8') as jf:
+                jf.write(json.dumps(row,separators=(',',':'))+'\n'); jf.flush(); os.fsync(jf.fileno())
+    return True
 
 def config(path:Path):
     if not path.exists(): atomic_json(path,{'version':1,'host':'127.0.0.1','port':DEFAULT_PORT,'token':secrets.token_urlsafe(32)})
@@ -602,9 +974,56 @@ def config(path:Path):
     if d.get('host')!='127.0.0.1' or not isinstance(d.get('port'),int) or not isinstance(d.get('token'),str) or len(d['token'])<32: raise RelayError('invalid bridge config')
     return d
 
+# GPT_WINDOWS_OPERATOR_LOCAL_CONFIRM_V1
+# Pairing is transport authentication, not conversation ownership authorization.
+# A separate on-screen Windows YES/NO decision is required to bind a new owner.
+def confirm_owner_on_windows_desktop(owner):
+    if os.name!='nt': raise RelayError('operator_confirmation_unavailable')
+    if not isinstance(owner,dict): raise RelayError('conversation_owner_invalid')
+    key=owner.get('conversation_key')
+    session=owner.get('session')
+    tab=owner.get('tab_id')
+    if (not isinstance(key,str) or not key.startswith('https://chatgpt.com/')
+        or len(key)>1024 or not isinstance(session,str) or not ID_RE.fullmatch(session)
+        or type(tab) is not int or tab<=0): raise RelayError('conversation_owner_invalid')
+    prompt=('Authorize this ChatGPT conversation to execute Windows commands?\n\n'
+            + 'Conversation: '+key+'\nSession: '+session+'\nFirefox tab ID: '+str(tab)
+            + '\n\nYES binds this conversation to the relay. NO refuses. '
+            + 'Only approve the ChatGPT tab you intentionally selected.')
+    try:
+        # Yes/No, warning icon, default NO, topmost user-visible operator prompt.
+        response=ctypes.windll.user32.MessageBoxW(
+            None,prompt,'GPT Windows Relay — OPERATOR OWNER APPROVAL',
+            0x00000004|0x00000030|0x00000100|0x00040000)
+    except Exception as exc:
+        raise RelayError('operator_confirmation_unavailable') from exc
+    return response==6
+
+
+# Local operator confirmation is mandatory when changing the optional lock,
+# particularly when disabling it. No bearer-only remote downgrade.
+def confirm_conversation_lock_change_on_windows_desktop(enabled):
+    if os.name!='nt': raise RelayError('operator_confirmation_unavailable')
+    change='ENABLE' if enabled else 'DISABLE'
+    explanation=('ENABLE: only an approved conversation/tab may send Windows actions.'
+                 if enabled else
+                 'DISABLE: any active focused ChatGPT tab with the paired Firefox extension may send Windows actions while the relay is ARMED.')
+    prompt=('Change GPT Windows Relay conversation owner lock?\n\n'
+            +change+' conversation lock\n\n'+explanation
+            +'\n\nPairing, STOP, packet hashes and duplicate protection stay enabled.'
+            +'\n\nYES applies this setting. NO cancels.')
+    try:
+        response=ctypes.windll.user32.MessageBoxW(
+            None,prompt,'GPT Windows Relay — CHANGE OWNER LOCK',
+            0x00000004|0x00000030|0x00000100|0x00040000)
+    except Exception as exc:
+        raise RelayError('operator_confirmation_unavailable') from exc
+    return response==6
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self,addr,token,state): super().__init__(addr,Handler); self.token=token; self.state=state
+    def __init__(self,addr,token,state,operator_token=None): super().__init__(addr,Handler); self.token=token; self.operator_token=operator_token; self.state=state; self.operator_prompt_lock=threading.Lock()
     def handle_error(self,request,client_address):
         et,ev,_=sys.exc_info()
         if isinstance(ev,(BrokenPipeError,ConnectionResetError,ConnectionAbortedError,OSError)):
@@ -665,7 +1084,12 @@ class Handler(BaseHTTPRequestHandler):
         parts=urlsplit(self.path); request_path=parts.path
         if request_path=='/status':
             stop=self.server.state.operator_stop_status()
-            return self.sendj(200,{'ok':True,'version':1,'platform':'windows','armed':self.server.state.armed,'outbound_owner':self.server.state.outbound_owner,'pid':os.getpid(),'pending_missions':self.server.state.pending_mission_count(),**stop})
+            return self.sendj(200,{'ok':True,'version':1,'platform':'windows','armed':self.server.state.armed,'outbound_owner':self.server.state.outbound_owner,'pid':os.getpid(),'pending_missions':self.server.state.pending_mission_count(),'conversation_lock_enabled':self.server.state.conversation_lock_enabled,'conversation_lock_epoch':int(self.server.state.data.get('conversation_lock_epoch',0)),**stop})
+        if request_path=='/packet-status':
+            aid=parse_qs(parts.query).get('id',[None])[0]
+            if not isinstance(aid,str) or not ID_RE.fullmatch(aid):
+                return self.sendj(400,{'ok':False,'error':'invalid_action_id'})
+            return self.sendj(200,{'ok':True,**self.server.state.packet_execution_status(aid)})
         if request_path in ('/browser-heartbeat','/browser-status'):
             query=parse_qs(parts.query); browser_id=query.get('browser_id',[None])[0]
             try:
@@ -700,6 +1124,42 @@ class Handler(BaseHTTPRequestHandler):
                 requested=p['armed']
                 print(f'ARM_STATE_CHANGE requested={requested} origin={self.headers.get("Origin","")[:120]} user_agent={self.headers.get("User-Agent","")[:160]}',flush=True)
                 generation=self.server.state.set_armed(requested); return self.sendj(200,{'ok':True,'armed':requested,'stop_generation':generation})
+            if request_path=='/conversation-lock':
+                requested=p.get('enabled')
+                if type(requested) is not bool: raise RelayError('conversation_lock_setting_invalid')
+                if not self.server.operator_prompt_lock.acquire(blocking=False):
+                    raise RelayError('operator_confirmation_busy')
+                try:
+                    if not confirm_conversation_lock_change_on_windows_desktop(requested):
+                        raise RelayError('operator_confirmation_declined')
+                    epoch=self.server.state.set_conversation_lock(requested)
+                    return self.sendj(200,{'ok':True,'conversation_lock_enabled':requested,'conversation_lock_epoch':epoch})
+                finally:
+                    self.server.operator_prompt_lock.release()
+            if request_path=='/owner-bind':
+                presented=self.headers.get('X-GPT-Windows-Relay-Operator-Token','')
+                if not self.server.operator_token or not secrets.compare_digest(presented,self.server.operator_token): raise RelayError('operator_authorization_required')
+                self.server.state.bind_conversation_owner(p.get('owner'))
+                return self.sendj(200,{'ok':True,'owner_bound':True})
+            if request_path=='/owner-bind-request':
+                # This is NOT bearer-only auto-binding. The OS desktop must show
+                # a distinct, affirmative operator decision, defaulting to NO.
+                if not self.server.state.armed: raise RelayError('relay_disarmed')
+                if not self.server.operator_prompt_lock.acquire(blocking=False):
+                    raise RelayError('operator_confirmation_busy')
+                try:
+                    owner=p.get('owner')
+                    with self.server.state.lock:
+                        if self.server.state.data.get('active_action'):
+                            raise RelayError('operator_bind_while_action_active')
+                    approved=confirm_owner_on_windows_desktop(owner)
+                    if not approved: raise RelayError('operator_confirmation_declined')
+                    if not self.server.state.armed: raise RelayError('relay_disarmed')
+                    self.server.state.bind_conversation_owner(owner)
+                    print('OPERATOR_OWNER_BOUND_CONFIRMED',flush=True)
+                    return self.sendj(200,{'ok':True,'owner_bound':True,'authorization':'operator'})
+                finally:
+                    self.server.operator_prompt_lock.release()
             if request_path=='/browser-event':
                 event=p.get('event')
                 detail=p.get('detail')
@@ -739,14 +1199,16 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.state.armed: return self.sendj(423,{'ok':False,'error':'relay_disarmed'})
             packet=p.get('packet')
             if not isinstance(packet,str): raise RelayError('packet required')
-            return self.sendj(200,{'ok':True,'result':process(packet,self.server.state)})
+            transport={'issuance':p.get('issuance'),'owner':p.get('owner')}
+            return self.sendj(200,{'ok':True,'result':process(packet,self.server.state,transport)})
         except PacketError as e: self.sendj(400,{'ok':False,'error':'packet_rejected','detail':str(e)})
         except Exception as e: self.sendj(400,{'ok':False,'error':type(e).__name__,'detail':str(e)[:500]})
 
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--config',type=Path,default=cfg_dir()/'bridge.json'); ap.add_argument('--state-dir',type=Path,default=state_dir()); sub=ap.add_subparsers(dest='mode',required=True); sub.add_parser('server'); sub.add_parser('stdin'); a=ap.parse_args(); st=State(a.state_dir/'state.json')
-    if a.mode=='stdin': st.set_armed(True); print(process(sys.stdin.read(),st)); return 0
-    c=config(a.config); st.set_armed(True); s=Server(('127.0.0.1',c['port']),c['token'],st); print(f'GPT Windows Relay listening on 127.0.0.1:{c["port"]} — ARMED',flush=True)
+    if a.mode=='stdin': print('AUTHENTICATED_TRANSPORT_REQUIRED: authenticated HTTP transport and operator-bound conversation required'); return 3
+    operator_token=os.environ.get('GPT_WINDOWS_RELAY_OPERATOR_BIND_TOKEN','').strip() or None
+    c=config(a.config); s=Server(('127.0.0.1',c['port']),c['token'],st,operator_token); print(f'GPT Windows Relay listening on 127.0.0.1:{c["port"]} — {"ARMED" if st.armed else "DISARMED"}',flush=True)
     try: s.serve_forever(.25)
     except KeyboardInterrupt: pass
     finally: s.server_close()

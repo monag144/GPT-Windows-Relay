@@ -1,5 +1,7 @@
 # Windows Relay task backlog — 2026-10-09
 
+> **Superseded for the native desktop relay as of 2026-12-22 20:35 PST.** Newest to-do: [WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md](roadmap/WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md). Time is the source of truth: the newer dated file wins. This file is Firefox/ChatGPT-browser era.
+
 **Scope:** `monag144/GPT-Windows-Relay`, Pacific-local date. Revised after the Director permanently retired autonomous agent-switching. Historical rotation tasks are archived under `windows-relay/bin/AGENT_SWITCHING_RETIREMENT_2026-10-09.md`, not remaining milestones. This is a source/planning update, not a live Client rollout.
 
 ## P0 — safety and reliable command execution
@@ -7,24 +9,6 @@
 - [ ] Investigate processed-ID retention and historical replay protection: Client source still evicts after 500 entries, while the observed state contains **501 entries** (PCE16.003). Determine whether any are INFLIGHT/non-evictable, and protect against post-eviction execution without clearing or replaying live records. No observed live duplicate is established.
 - [ ] Preserve the **existing operator controls START / STOP / RESTART / OFF / KILL** and conversation ownership. **ARM is not a HUD button.** Keep its authenticated backend permission/quiescence mechanism under STOP/START to avoid a safety regression. PCE15.050 cross-conversation rejection was protective; do not bypass.
 - [ ] Confirm authenticated localhost 8766 normal same-chat packet -> exactly-one Windows execution -> exact saved result -> one delivered visible reply, including failure/recovery. No GUI handoff automation necessary.
-
-## P0 — prevent governance reintroduction into runtime
-
-- [x] Proven PCE17.021 legacy code defect: the dispatcher called an incompatible audit-receipt preflight; .005/.010/.015/.020 were rejected despite existing GitHub audits.
-- [x] Current GitHub execution policy abolishes operational governance and makes the compatibility helper nonblocking; current root backend has no checkpoint preflight.
-- [ ] Run source regression and prove a safe live authenticated fifth-slot command without any audit receipt after approved local deployment. STOP/owner/token/dedup protections remain mandatory.
-
-## P0 — canonical extension/backend transport contract mismatch (PCE17.022)
-- [ ] `PCE17.022-launch-codex-independent-single-build-cutover-engineering` returned browser `ACTION_FAILED` with generic `RelayError`, **not** a native receipt. Treat Codex launch as **uncertain** until saved result, processed-ID state, worker PID and `PCE17-022-CodexCutover` logs are checked. Do not reissue .022 or start another Codex run blindly. See `docs/incidents/WINDOWS_RELAY_PCE17_022_CODEX_LAUNCH_ACTION_FAILED_2026-10-11.md`.
-- [ ] WIP source inspection: `windows_relay.py` POST /action requires `issuance` and `owner` plus operator-bound backend owner, but matching `extension-persistent/service_worker.js` posts only `{packet}`. This is a **verified source contract mismatch** and possible cause of generic RelayError if canonical backend is active; actual loaded backend identity remains unknown. Repair and test secure issuance/owner propagation and explicit operator owner binding, **not** by weakening authenticated transport or STOP. Improve feedback to show sanitized specific error detail for diagnosis.
-- [ ] After repairing and unit/integration tests, verify exact on-disk vs loaded Firefox extension bits, correct token pairing, root backend/HUD identities, and one harmless action. Do not perform a live cutover until browser transport compatibility and state rollback gates pass.
-
-## P0 — stalled scanner and user rescue (reported 2026-10-11 PDT)
-- [ ] **Reproduce and repair STALLED command pickup / response delivery.** Operator reports that reprinting an existing `[GPT_WINDOWS_ACTION]` block may prompt a stalled relay/Firefox scanner to resume. This is an observed operator workaround/hypothesis, **not** evidence that replay is safe or that reprinting actually fixes the failure. Capture HUD phase, browser and backend heartbeat, action discovery, ownership, dispatch, exact saved result and delivery acknowledgement; classify absence of a result separately from execution failure.
-- [ ] **Self-recover without user command reprinting.** Implement bounded same-chat scanner reinspection/diagnostic FORCE/RETRY with observable HUD status and event timestamps; do not restart agent chats, relax STOP/authentication/owner gates, or make the operator paste PowerShell. Preserve the unified development build, single HUD and One-Click Go policy.
-- [ ] **Never use duplicate execution as a recovery strategy.** PCE17.012-independent-cutover-worker-probe was issued, but a native receipt had not yet been shown when this was logged. Treat its execution/result as uncertain until inspected. Do not re-send PCE17.012 with the same ID; use a fresh uniquely identified **safe** diagnostic or check its persisted state first. Test deduplication and previously reported claim/eviction deficiencies.
-- [ ] **Acceptance gate:** demonstrate automated return from STALLED without reprinting, exactly one harmless command execution and one visible receipt under ChatGPT streaming, page refresh, extension reload and temporary browser disconnection; log timing, no duplicate sends, operator rescue count and unresolved cases.
-- [ ] **Classify READY outbound journal buildup before migration.** PCE17.017 observed 519 records marked READY with `outbound_owner=browser`; canonical WIP source records READY on completed command and allows only owner `windows` to claim Windows-side delivery. Do **not** equate 519 READY with 519 unsent messages. Investigate live nested runtime and browser-delivery acknowledgements, retention, and migration requirements read-only; never mass resend/clear on phase alone. See `docs/incidents/WINDOWS_RELAY_PCE17_017_PYTHON_ARGUMENT_QUOTING_AND_READY_JOURNAL_2026-10-11.md`.
 
 ## P1 — tested deployment and user-visible delivery
 - [ ] Determine GitHub/development/Client/loaded Firefox extension and backend identity. Reconcile G04 deployment drift, G16 unresolved originating-tab/loaded extension identity. A file existing on disk is not loaded-code attestation.

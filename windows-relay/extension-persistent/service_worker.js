@@ -14,7 +14,12 @@ async function call(path,init={},timeoutMs=15000){
   const r=await fetch(BASE+path,{...init,headers,signal:AbortSignal.timeout(timeoutMs)});
   let d={};
   try{d=await r.json()}catch{}
-  if(!r.ok||!d.ok){const e=new Error(d.detail||d.error||`HTTP ${r.status}`);e.code=d.error||`http_${r.status}`;throw e;}
+  if(!r.ok||!d.ok){
+    const e=new Error(d.detail||d.error||`HTTP ${r.status}`);
+    // Do not flatten the backend's specific denial into a generic RelayError.
+    e.code=d.error==='RelayError'&&typeof d.detail==='string' ? d.detail : (d.error||`http_${r.status}`);
+    throw e;
+  }
   return d;
 }
 
@@ -27,11 +32,45 @@ function transientActionError(e){
   return code==='TypeError' || code==='AbortError' || code==='NetworkError' ||
     /^http_5\d\d$/.test(code) || /fetch|network|connection|aborted|reset|refused/i.test(msg);
 }
-async function callAction(packet){
+// GPT_WINDOWS_AUTHENTICATED_ISSUANCE_TRANSPORT_V1
+async function actionTransport(packet,owner){
+  const meta=relayPacketMeta(packet);
+  const id=meta?.id, session=meta?.session;
+  const key=normalizeConversationKey(owner?.conversation_key);
+  if(!id||!session||session!==owner?.session||!key||
+     key!==owner?.conversation_key||!Number.isSafeInteger(owner?.tab_id)||owner.tab_id<=0)
+    throw Object.assign(new Error('transport_owner_unavailable'),{code:'transport_owner_unavailable'});
+  // Hash the *exact* packet sent; Python checks SHA-256 over this same UTF-8 text.
+  if(!globalThis.crypto?.subtle||typeof TextEncoder!=='function')
+    throw Object.assign(new Error('crypto_sha256_unavailable'),{code:'crypto_sha256_unavailable'});
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(packet));
+  const packet_hash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  return {
+    issuance:{id,session,packet_hash},
+    owner:{conversation_key:key,session,tab_id:owner.tab_id}
+  };
+}
+async function callAction(packet,owner){
+  // Reuse metadata across retry attempts; never change identity mid-flight.
+  const transport=await actionTransport(packet,owner);
+  let ownerPromptRequested=false;
   const deadline=Date.now()+ACTION_RETRY_WINDOW_MS;
   while(true){
     try{
-      const d=await call('/action',{method:'POST',body:JSON.stringify({packet})},315000);
+      let d;
+      try{
+        d=await call('/action',{method:'POST',body:JSON.stringify({packet,...transport})},315000);
+      }catch(e){
+        if((e?.code==='conversation_owner_mismatch'||e?.code==='conversation_tab_mismatch')&&!ownerPromptRequested){
+          // The backend, not a browser claim or pairing token, obtains the
+          // operator's affirmative YES in a separate native Windows dialog.
+          ownerPromptRequested=true;
+          await call('/owner-bind-request',{
+            method:'POST',body:JSON.stringify({owner:transport.owner})
+          },120000);
+          d=await call('/action',{method:'POST',body:JSON.stringify({packet,...transport})},315000);
+        }else throw e;
+      }
       const body=String(d.result||'');
       if(/\"status\"\s*:\s*\"DUPLICATE_INFLIGHT\"/.test(body) && Date.now()<deadline){
         await sleep(ACTION_RETRY_DELAY_MS);
@@ -52,7 +91,7 @@ function resultAttachments(text){
 function bytesToBase64(bytes){let out='';const step=0x8000;for(let i=0;i<bytes.length;i+=step)out+=String.fromCharCode(...bytes.subarray(i,i+step));return btoa(out);}
 async function fetchManagedAttachment(a){
   if(a?.kind!=='image'||a?.mime!=='image/png'||!/^[A-Za-z0-9._-]+\.png$/.test(String(a.name||'')))throw new Error('invalid_attachment_descriptor');
-  const r=await fetch(BASE+'/managed-screenshot/'+encodeURIComponent(a.name),{signal:AbortSignal.timeout(15000),headers:{'X-GPT-Windows-Relay-Token':RELAY_TOKEN}});
+  const r=await fetch(BASE+'/managed-screenshot/'+encodeURIComponent(a.name),{signal:AbortSignal.timeout(15000),headers:{'X-GPT-Windows-Relay-Token':await getToken()}});
   if(!r.ok)throw new Error('attachment_fetch_http_'+r.status);const ab=await r.arrayBuffer();if(!ab.byteLength||ab.byteLength>12*1024*1024)throw new Error('attachment_size_invalid');
   return {kind:'image',name:a.name,mime:'image/png',base64:bytesToBase64(new Uint8Array(ab)),bytes:ab.byteLength};
 }
@@ -115,15 +154,27 @@ chrome.runtime.onStartup.addListener(badge);
 
 
 function extensionStorageGet(key){
-  return new Promise(resolve=>{try{chrome.storage.local.get(key,v=>resolve(v||{}));}catch{resolve({});}});
+  return new Promise((resolve,reject)=>{
+    try{chrome.storage.local.get(key,v=>{
+      if(chrome.runtime?.lastError)return reject(new Error('relay_storage_read_failed'));
+      if(!v||typeof v!=='object')return reject(new Error('relay_storage_read_invalid'));
+      resolve(v);
+    });}catch{reject(new Error('relay_storage_read_failed'));}
+  });
 }
 function extensionStorageSet(value){
-  return new Promise(resolve=>{try{chrome.storage.local.set(value,()=>resolve());}catch{resolve();}});
+  return new Promise((resolve,reject)=>{
+    try{chrome.storage.local.set(value,()=>{
+      if(chrome.runtime?.lastError)return reject(new Error('relay_storage_write_failed'));
+      resolve();
+    });}catch{reject(new Error('relay_storage_write_failed'));}
+  });
 }
 
 /* GPT_RELAY_LATE_PACKET_CURSOR_V2 */
 const OPERATION_CURSOR_KEY='gptRelayOperationCursorV2';
 const RELAY_OWNER_KEY='gptRelayConversationOwnerV1';
+const RELAY_OWNER_LOCK_EPOCH_KEY='gptRelayConversationLockEpochV1';
 let operationCursorChain=Promise.resolve();
 let relayOwnerChain=Promise.resolve();
 
@@ -187,6 +238,29 @@ async function activeFocusedTabId(){
     return tab?.id??null;
   }catch{return null;}
 }
+// Owner lock OFF still requires the *currently focused* Firefox tab and a
+// matching ChatGPT conversation URL. It never lets dormant tabs submit actions.
+async function unlockedFocusedConversation(port,message,meta){
+  const tabId=port?.sender?.tab?.id;
+  const senderKey=normalizeConversationKey(port?.sender?.url||port?.sender?.tab?.url);
+  const messageKey=normalizeConversationKey(message?.conversation_key||message?.conversation_href);
+  if(!Number.isSafeInteger(tabId)||tabId<=0||!senderKey||
+     (messageKey&&messageKey!==senderKey))
+    return {ok:false,error:'conversation_identity_missing',owner:null};
+  if((await activeFocusedTabId())!==tabId)
+    return {ok:false,error:'relay_active_tab_required',owner:null};
+  return {ok:true,claimed:false,transferred:false,upgraded:false,
+    owner:{conversation_key:senderKey,session:String(meta?.session||'default'),tab_id:tabId}};
+}
+async function syncOwnerLockEpoch(epoch){
+  // Each backend owner-lock mode transition invalidates stale extension owners.
+  // Storage errors fail closed; a fresh Windows approval is required when ON.
+  if(!Number.isSafeInteger(epoch)||epoch<0)
+    throw Object.assign(new Error('conversation_lock_epoch_invalid'),{code:'conversation_lock_epoch_invalid'});
+  const stored=await extensionStorageGet(RELAY_OWNER_LOCK_EPOCH_KEY);
+  if(stored?.[RELAY_OWNER_LOCK_EPOCH_KEY]===epoch)return;
+  await extensionStorageSet({[RELAY_OWNER_LOCK_EPOCH_KEY]:epoch,[RELAY_OWNER_KEY]:null});
+}
 function checkAndClaimRelayOwner(port,message,meta){
   const task=relayOwnerChain.then(async()=>{
     const tabId=port?.sender?.tab?.id;
@@ -205,11 +279,20 @@ function checkAndClaimRelayOwner(port,message,meta){
       return {ok:true,claimed:true,transferred:false,owner:next};
     }
     if(owner.conversation_key===conversationKey){
+      if(owner.tab_id!==tabId){
+        // A second tab showing the same URL must not silently impersonate
+        // the tab the local operator authorized. Require focused reapproval.
+        if(!isActive)return {ok:false,error:'relay_owner_tab_not_focused',owner};
+        const next={...owner,tab_id:tabId,session,updated_at:new Date().toISOString()};
+        await extensionStorageSet({[RELAY_OWNER_KEY]:next});
+        return {ok:true,claimed:false,transferred:true,owner:next,previous:owner};
+      }
       if(owner.session==='default'&&session!=='default'){
         const next={...owner,session,tab_id:tabId,updated_at:new Date().toISOString()};
         await extensionStorageSet({[RELAY_OWNER_KEY]:next});
         return {ok:true,claimed:false,transferred:false,upgraded:true,owner:next};
       }
+      if(owner.session!==session)return {ok:false,error:'relay_owner_session_mismatch',owner};
       return {ok:true,claimed:false,transferred:false,owner};
     }
     if(!isActive)return {ok:false,error:'relay_owner_mismatch_inactive_tab',owner};
@@ -283,7 +366,14 @@ chrome.runtime.onConnect.addListener(port=>{
       const meta=relayPacketMeta(m.packet);
       const packetId=meta.id;
       try{
-        const ownerDecision=await checkAndClaimRelayOwner(port,m,meta);
+        // Read the backend-controlled mode every time; never trust stale
+        // extension-local ownership settings after a HUD toggle.
+        const status=await call('/status',{},5000);
+        if(status.conversation_lock_enabled===true)
+          await syncOwnerLockEpoch(status.conversation_lock_epoch);
+        const ownerDecision=status.conversation_lock_enabled===true
+          ? await checkAndClaimRelayOwner(port,m,meta)
+          : await unlockedFocusedConversation(port,m,meta);
         if(!ownerDecision.ok){
           browserEvent('relay_cross_conversation_suppressed',{request_id:m.request_id,packet_id:packetId,session:meta.session,conversation_key:normalizeConversationKey(m.conversation_key||m.conversation_href||port?.sender?.tab?.url),error:ownerDecision.error,owner:ownerDecision.owner}).catch(()=>{});
           reply={ok:false,error:ownerDecision.error};
@@ -295,7 +385,7 @@ chrome.runtime.onConnect.addListener(port=>{
             reply={ok:false,error:'late_packet_suppressed'};
           }else{
             browserEvent('action_received',{request_id:m.request_id,packet_id:packetId,session:meta.session,conversation_key:ownerDecision.owner?.conversation_key||null}).catch(()=>{});
-            const d=await callAction(m.packet);
+            const d=await callAction(m.packet,ownerDecision.owner);
             if(/\"status\"\s*:\s*\"DUPLICATE_IGNORED\"/.test(String(d.result||''))){reply={ok:false,error:'duplicate_suppressed'};}
             else{const attachments=await hydratedAttachments(d.result);reply={ok:true,result:d.result,attachments};}
           }
@@ -335,7 +425,7 @@ chrome.runtime.onMessage.addListener((m,_s,reply)=>{
       if(m.type==='unpair'){await chrome.storage.local.remove('relayToken');await badge();return reply({ok:true});}
       if(m.type==='status') return reply({ok:true,data:await call('/status')});
       if(m.type==='arm'){const d=await call('/arm',{method:'POST',body:JSON.stringify({armed:!!m.armed})});await badge();return reply({ok:true,data:d});}
-      if(m.type==='action'){const d=await callAction(m.packet);if(/\"status\"\s*:\s*\"DUPLICATE_IGNORED\"/.test(String(d.result||'')))return reply({ok:false,error:'duplicate_suppressed'});return reply({ok:true,result:d.result});}
+      if(m.type==='action')return reply({ok:false,error:'conversation_owner_required'});
       reply({ok:false,error:'unsupported_message'});
     }catch(e){reply({ok:false,error:e.code||e.message||String(e)});}
   })();

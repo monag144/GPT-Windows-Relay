@@ -42,6 +42,16 @@ class HudTests(unittest.TestCase):
   x=hud.lifecycle(events,{},now)
   self.assertEqual(x['phase'],'STALLED'); self.assertEqual(x['packet_id'],'op-399'); self.assertIn('not consumed',x['reason'])
 
+ def test_failed_action_result_is_visible_as_failure_not_ready(self):
+  now=datetime(2026,10,11,12,0,tzinfo=timezone.utc)
+  events=[{'time':now.isoformat(),'event':'action_result','detail':{'packet_id':'pce17.999','ok':False,'error':'transport_identity_missing'}}]
+  life=hud.lifecycle(events,{},now)
+  self.assertEqual(life['phase'],'ACTION FAILED')
+  self.assertIn('transport_identity_missing',life['reason'])
+  self.assertEqual(hud.headline(True,life,{'state':'ACTIVE'}),'ACTION FAILED')
+  success=[{'time':now.isoformat(),'event':'action_result','detail':{'packet_id':'pce17.998','ok':True}}]
+  self.assertEqual(hud.lifecycle(success,{},now)['phase'],'RESULT READY')
+
  def test_discovered_headline_uses_dynamic_operation_series(self):
   self.assertEqual(hud.operation_label('PCENG-A6.396-approval-helper-source-map'),'A6.396')
   self.assertEqual(hud.operation_label('PCENG-A7.001-next-agent'),'A7.001')
@@ -85,6 +95,7 @@ class HudTests(unittest.TestCase):
   call='EnsureHud # GPT_RELAY_WATCHDOG_HUD_RECONCILE_CALL_V1'
   self.assertIn(call,text)
   self.assertLess(text.index(call),text.index('if(Listener)'))
+  self.assertLess(text.index(call),text.index('if(CanonicalListener)'))
 
 
 
@@ -124,7 +135,11 @@ class HudTests(unittest.TestCase):
   self.assertIn('command=lambda:relay_control("stop")',source)
   self.assertIn('command=lambda:relay_control("start")',source)
   self.assertIn("Join-Path $root '.relay-paused'",control)
-  self.assertIn('relay-control.ps1" start',start)
+  self.assertIn("SetBackendArm $false",control)
+  self.assertIn("WaitBrowserQuiesced",control)
+  self.assertIn('START-GPT-WINDOWS-RELAY.bat',start)
+  launcher=(root/'START-GPT-WINDOWS-RELAY.bat').read_text(encoding='utf-8')
+  self.assertIn('relay-control.ps1" start',launcher)
   self.assertIn('relay-control.ps1" stop',stop)
   self.assertNotIn('`r`n',start)
   self.assertNotIn('`r`n',stop)
@@ -151,7 +166,8 @@ class HudTests(unittest.TestCase):
   source=(root/'hud.py').read_text(encoding='utf-8')
   stop=(root/'STOP-RELAY.bat').read_text(encoding='utf-8')
   control=(root/'relay-control.ps1').read_text(encoding='utf-8')
-  self.assertIn('title_phase="STOPPED" if (paused and not online)',source)
+  self.assertIn('title_phase=headline(online,life,browser) if intent=="RUNNING" else intent',source)
+  self.assertIn('if intent=="STOPPED":',source)
   self.assertIn('Relay STOPPED • operator stop',source)
   self.assertIn("$q=if($verified){'VERIFIED'}else{'UNVERIFIED'}",control)
   self.assertIn("BROWSER_QUIESCENCE=",control)
@@ -162,14 +178,16 @@ class HudTests(unittest.TestCase):
 
 
 
- def test_retry_control_is_explicit(self):
+ def test_five_button_hud_does_not_advertise_unimplemented_retry(self):
   from pathlib import Path
   root=Path(hud.__file__).resolve().parent
   source=(root/'hud.py').read_text(encoding='utf-8')
   control=(root/'relay-control.ps1').read_text(encoding='utf-8')
-  self.assertIn('text="RETRY"',source)
-  self.assertIn('relay_control("retry")',source)
-  self.assertIn("$Action -eq 'retry'",control)
+  for action in ('start','stop','restart','off','kill'):
+   self.assertIn('command=lambda:relay_control("'+action+'")',source)
+  self.assertNotIn('relay_control("retry")',source)
+  self.assertNotIn('text="RETRY"',source)
+  self.assertIn("'status','start','stop','restart','pause','resume','off','kill'",control)
 
 
 if __name__=='__main__':unittest.main()
