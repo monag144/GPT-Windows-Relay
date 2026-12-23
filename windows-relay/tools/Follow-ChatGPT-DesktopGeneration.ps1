@@ -26,6 +26,9 @@ $script:followUntil=[DateTime]::MinValue
 $script:commandSuppressed=$false
 $script:quietUntil=[DateTime]::MinValue
 $script:lastGenerating=$false
+$script:packetOpenSince=[DateTime]::MinValue
+$script:packetLastChange=[DateTime]::MinValue
+$script:suppressOpen=$false
 $script:lastCommandToken=$null
 $script:lastScrollDiagnostic=''
 $script:lastScrollWrite=[DateTime]::MinValue
@@ -190,10 +193,23 @@ function Get-AppendedTranscriptText([string]$previous,[string]$current){
     }
     return ''
 }
+function Test-PacketOpen([string]$text){
+    # True only when the newest packet tag in the text is an opening tag with
+    # no closing tag after it. Both tag families the scanner accepts are used.
+    if([string]::IsNullOrEmpty($text)){return $false}
+    $opens=@('[Windows_Command]','[WINDOWS_COMMAND]','[WINDOWS_ACTION]','[Windows_Action]','[GPT_WINDOWS_ACTION]')
+    $closes=@('[/Windows_Command]','[/WINDOWS_COMMAND]','[/WINDOWS_ACTION]','[/Windows_Action]','[/GPT_WINDOWS_ACTION]')
+    $lastOpen=-1
+    foreach($tag in $opens){$at=$text.LastIndexOf($tag,[StringComparison]::Ordinal); if($at -gt $lastOpen){$lastOpen=$at}}
+    if($lastOpen -lt 0){return $false}
+    $lastClose=-1
+    foreach($tag in $closes){$at=$text.LastIndexOf($tag,[StringComparison]::Ordinal); if($at -gt $lastClose){$lastClose=$at}}
+    return ($lastOpen -gt $lastClose)
+}
 function Test-TranscriptActivity($chat){
     $tail=Get-TranscriptTail $chat
     # Do not erase a usable baseline on a transient provider read failure.
-    if([string]::IsNullOrEmpty($tail)){return @{changed=$false;completed=$false}}
+    if([string]::IsNullOrEmpty($tail)){return @{changed=$false;completed=$false;open=$false}}
     $tail=[regex]::Replace($tail,'[\r\n\u200B\uFEFF]+$','')
     $added=''
     $completed=$false
@@ -208,7 +224,7 @@ function Test-TranscriptActivity($chat){
     }
     $script:lastTailHwnd=$chat.hwnd
     $script:lastTail=$tail
-    return @{changed=($added.Length -gt 0);completed=$completed}
+    return @{changed=($added.Length -gt 0);completed=$completed;open=(Test-PacketOpen $tail)}
 }
 function Test-NewAcceptedCommand {
     # The scanner publishes a token after reserving a fresh action. This
@@ -232,6 +248,9 @@ function Reset-FollowActivity {
     $script:commandSuppressed=$false
     $script:quietUntil=[DateTime]::MinValue
     $script:lastGenerating=$false
+    $script:packetOpenSince=[DateTime]::MinValue
+    $script:packetLastChange=[DateTime]::MinValue
+    $script:suppressOpen=$false
 }
 function Invoke-VerifiedBottom($chat,$controls){
     if(-not (Test-SameForeground $chat)){return 'INACTIVE'}
@@ -312,64 +331,79 @@ function Invoke-VerifiedBottom($chat,$controls){
     return 'NO_UNIQUE_SCROLL_CONTROL'
 }
 function Invoke-FollowPass($previousHwnd,[switch]$Inspect){
+    # Scroll only while a command packet is being written: its opening tag is
+    # in the transcript and its closing tag is not yet. Prose, a visible Stop
+    # control, and a grace timer never trigger scrolling.
     $chat=Get-ForegroundChat
-    if($null -eq $chat){return @{active=$false;hwnd=[IntPtr]::Zero;action='NO_FOREGROUND_CHAT';generation=0;bottom=0}}
+    if($null -eq $chat){return @{active=$false;hwnd=[IntPtr]::Zero;action='NO_FOREGROUND_CHAT';generation=0;bottom=0;open=$false}}
     $controls=Get-VisibleChatControls $chat
     $active=($controls.generation.Count -gt 0)
     $action='IDLE'
+    $open=$false
     if(-not $Inspect){
+        $windowChanged=($script:lastTailHwnd -ne [IntPtr]::Zero -and $script:lastTailHwnd -ne $chat.hwnd)
         if($script:lastTailHwnd -ne $chat.hwnd){Reset-FollowActivity}
         $activity=Test-TranscriptActivity $chat
         $accepted=Test-NewAcceptedCommand
         $now=[DateTime]::UtcNow
-        $rising=($active -and -not $script:lastGenerating)
-        $script:lastGenerating=$active
-        # A fresh relay frame is the end of this follow session, even if
-        # GPT keeps generating prose after it. Reveal its final tail once.
+        $open=[bool]$activity.open
+        if($windowChanged){
+            # Foreground moved to another window: stop at once. A packet that
+            # is already open here is not followed until it has closed.
+            $script:suppressOpen=$true
+            return @{active=$active;hwnd=$chat.hwnd;action='WINDOW_CHANGED';generation=$controls.generation.Count;bottom=$controls.bottom.Count;open=$false}
+        }
+        if($open){
+            if($script:packetOpenSince -eq [DateTime]::MinValue){
+                # A new packet started: it may be followed.
+                $script:packetOpenSince=$now
+                $script:packetLastChange=$now
+                $script:commandSuppressed=$false
+            }
+            if($activity.changed){$script:packetLastChange=$now}
+        }else{
+            $script:packetOpenSince=[DateTime]::MinValue
+            $script:packetLastChange=[DateTime]::MinValue
+            $script:suppressOpen=$false
+        }
         if($activity.completed -or $accepted){
-            if(-not $script:commandSuppressed -and
-               ($active -or $activity.changed -or $now -lt $script:followUntil)){
+            # The closing tag (or a fresh accepted command) ends the packet.
+            # Reveal its end once, then stop until the next packet opens.
+            if(-not $script:commandSuppressed -and -not $script:suppressOpen){
                 $action=Invoke-VerifiedBottom $chat $controls
             }
             $script:commandSuppressed=$true
-            $script:followUntil=[DateTime]::MinValue
-            $script:quietUntil=$now.AddSeconds(3)
-            return @{active=$active;hwnd=$chat.hwnd;action='COMMAND_COMPLETE';generation=$controls.generation.Count;bottom=$controls.bottom.Count}
+            $script:packetOpenSince=[DateTime]::MinValue
+            $script:packetLastChange=[DateTime]::MinValue
+            return @{active=$active;hwnd=$chat.hwnd;action='COMMAND_COMPLETE';generation=$controls.generation.Count;bottom=$controls.bottom.Count;open=$false}
         }
-        if($script:commandSuppressed){
-            if($rising){
-                # A distinct new generation starts a new follow session.
-                $script:commandSuppressed=$false
-            }else{
-                if($active -or $activity.changed){$script:quietUntil=$now.AddSeconds(3)}
-                elseif($now -ge $script:quietUntil){$script:commandSuppressed=$false}
-                return @{active=$active;hwnd=$chat.hwnd;action='COMMAND_FOLLOW_STOPPED';generation=$controls.generation.Count;bottom=$controls.bottom.Count}
-            }
-        }
-        if($active -or $activity.changed){
-            $script:followUntil=$now.AddMilliseconds(2400)
-        }
-        # The arrow is an actuator, never evidence of activity by itself.
-        # Ordinary manual scrolling in an idle conversation is untouched.
-        if($active -or $activity.changed -or $now -lt $script:followUntil){
+        # Stall guard: a packet that has not changed for 6 seconds is not
+        # followed, so a malformed or abandoned opening tag cannot scroll forever.
+        $stalled=($open -and $script:packetLastChange -ne [DateTime]::MinValue -and
+                  ($now-$script:packetLastChange).TotalSeconds -gt 6)
+        if($open -and $script:suppressOpen){
+            $action='WINDOW_SUPPRESSED'
+        }elseif($stalled){
+            $action='PACKET_STALLED'
+        }elseif($open){
             $action=Invoke-VerifiedBottom $chat $controls
         }
     }
-    return @{active=$active;hwnd=$chat.hwnd;action=$action;generation=$controls.generation.Count;bottom=$controls.bottom.Count}
+    return @{active=$active;hwnd=$chat.hwnd;action=$action;generation=$controls.generation.Count;bottom=$controls.bottom.Count;open=$open}
 }
 function Write-FollowDiagnostic($pass){
     # Record transitions immediately and renew a heartbeat on steady state.
     # Only commit the cache after publication succeeds, so transient errors
     # cannot permanently suppress a retry of the same diagnostic.
     $script:scrollPassCount++
-    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom+':'+$pass.active+':'+$script:tailReadMode)
+    $key=([string]$pass.action+':'+$pass.generation+':'+$pass.bottom+':'+$pass.active+':'+$pass.open+':'+$script:tailReadMode)
     $now=[DateTime]::UtcNow
     if($key -ceq $script:lastScrollDiagnostic -and
        ($now-$script:lastScrollWrite).TotalSeconds -lt 5){return}
     $temp=$scrollStatusPath+'.'+$PID+'.tmp'
     try{
         $data=[ordered]@{action=$pass.action;generation=$pass.generation;bottom=$pass.bottom;
-                       active=$pass.active;worker_pid=$PID;owner_pid=$OwnerPid;
+                       active=$pass.active;packet_open=$pass.open;worker_pid=$PID;owner_pid=$OwnerPid;
                        pass_count=$script:scrollPassCount;tail_mode=$script:tailReadMode;
                        tail_candidates=$script:tailCandidateCount;
                        tail_chars=$script:lastTail.Length;updated_utc=$now.ToString('o')}
