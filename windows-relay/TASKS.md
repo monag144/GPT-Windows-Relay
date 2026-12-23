@@ -1,5 +1,7 @@
 # Windows Relay task backlog pointer — 2026-10-09
 
+> **Superseded as of 2026-12-22 20:35 PST.** Newest to-do: [WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md](../docs/roadmap/WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md). The newer dated file wins.
+
 **GitHub repo:** `monag144/GPT-Windows-Relay` only (not the retired Termux Relay). The date-based [task backlog](../docs/roadmap/WINDOWS_RELAY_TASK_BACKLOG_2026-10-09.md), [priorities](../docs/roadmap/WINDOWS_RELAY_MISSION_AND_PRIORITIES_2026-10-09.md) and [documentation index](../docs/index/WINDOWS_RELAY_DOCUMENTATION_INDEX_2026-10-09.md) replace the previous untimestamped 'current execution state'.
 
 **Do not resume automated new-chat or agent switching.** It is paused by explicit user direction; only a user-requested one-shot existing Windows script may transfer agents. Honor the PCE ordinal ceiling but stop rather than silently rotate.

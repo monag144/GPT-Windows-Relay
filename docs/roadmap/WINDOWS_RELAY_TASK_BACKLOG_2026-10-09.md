@@ -1,5 +1,7 @@
 # Windows Relay task backlog — 2026-10-09
 
+> **Superseded for the native desktop relay as of 2026-12-22 20:35 PST.** Newest to-do: [WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md](roadmap/WINDOWS_RELAY_NATIVE_TODO_2026-12-22.md). Time is the source of truth: the newer dated file wins. This file is Firefox/ChatGPT-browser era.
+
 **Scope:** `monag144/GPT-Windows-Relay`, Pacific-local date. Revised after the Director permanently retired autonomous agent-switching. Historical rotation tasks are archived under `windows-relay/bin/AGENT_SWITCHING_RETIREMENT_2026-10-09.md`, not remaining milestones. This is a source/planning update, not a live Client rollout.
 
 ## P0 — safety and reliable command execution
