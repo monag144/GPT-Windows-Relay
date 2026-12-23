@@ -299,7 +299,7 @@ class DeliveryFailureHoldTests(unittest.TestCase):
         self.assertIn("reconcile_receipt_requests(state)",source)
         runner=source.split("def runner():",1)[1].split("HUD_MODE =",1)[0]
         self.assertLess(runner.index("reconcile_receipt_requests(state)"),
-                        runner.index("candidates = read_scan(require_app=True)"))
+                        runner.index("candidates, window_handle = read_scan_with_window(require_app=True)"))
         reconcile=source.split("def reconcile_receipt_requests(state: wr.State):",1)[1].split(
             "def acknowledge_confirmed_receipt",1)[0]
         self.assertNotIn("subprocess.run(",reconcile)

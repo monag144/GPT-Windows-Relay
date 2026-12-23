@@ -288,7 +288,7 @@ class CourierHudStartupTests(unittest.TestCase):
         self.assertIn('else "FORWARDING_NO_FOREGROUND_APP" if forward_report["active"]', source)
         self.assertIn('else "WAITING_FOR_FOREGROUND_APP")', source)
         self.assertIn('baseline_ready = False', source)
-        self.assertIn("candidates = read_scan(require_app=True)", source)
+        self.assertIn("candidates, window_handle = read_scan_with_window(require_app=True)", source)
 
 
 if __name__ == "__main__":

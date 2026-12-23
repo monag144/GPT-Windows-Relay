@@ -169,12 +169,13 @@ Write-Output ('WATCH_SECONDS='+$WatchSeconds)
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $first=$true
 $foundApp=$false
+$lastWindowHandle=0
 $foundChatGPT=$false
 while($clock.Elapsed.TotalSeconds -lt $WatchSeconds){
     $counts.scan++
     try{
         $window=Find-ForegroundCommandWindow
-        if($null -ne $window){$foundApp=$true}
+        if($null -ne $window){$foundApp=$true;$lastWindowHandle=[int64]$window.Current.NativeWindowHandle}
         if($null -ne $window){
             try{$proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue;if($proc -and $proc.ProcessName -ieq 'ChatGPT'){$foundChatGPT=$true}}catch{}
             $candidateList=Read-VisibleCandidates $window
@@ -207,6 +208,7 @@ while($clock.Elapsed.TotalSeconds -lt $WatchSeconds){
     if($remaining -gt 0){Start-Sleep -Milliseconds ([Math]::Min(1000*$IntervalSeconds,[int]($remaining*1000)))}
 }
 Write-Output ('FOREGROUND_APP_FOUND='+$foundApp)
+Write-Output ('FOREGROUND_WINDOW_HANDLE='+$lastWindowHandle)
 # Legacy line remains for older local runners; it is diagnostic only.
 Write-Output ('CHATGPT_APP_FOUND='+$foundChatGPT)
 Write-Output ('SCANS='+$counts.scan)

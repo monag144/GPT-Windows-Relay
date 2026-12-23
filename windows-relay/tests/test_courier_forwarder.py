@@ -276,7 +276,7 @@ class TextForwarderTests(unittest.TestCase):
 
     def test_native_runner_routes_before_chatgpt_scanner(self):
         native = (ROOT / "desktop_native_relay.py").read_text(encoding="utf-8")
-        scan = native.index("candidates = read_scan(require_app=True)")
+        scan = native.index("candidates, window_handle = read_scan_with_window(require_app=True)")
         forward = native.index("report = forwarder.tick(HOME, enabled=True)")
         worker = native.index("threading.Thread(target=forward_worker")
         self.assertLess(forward, scan)

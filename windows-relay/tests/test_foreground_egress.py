@@ -165,7 +165,7 @@ class ForegroundResultTests(unittest.TestCase):
         self.assertIn("delivery_job = launch_delivery_job(",owner)
         self.assertIn("reconcile_delivery_controls(state)",owner)
         self.assertLess(owner.index("for aid in state.list_claimable_outbound_ids()"),
-                        owner.index("candidates = read_scan(require_app=True)"))
+                        owner.index("candidates, window_handle = read_scan_with_window(require_app=True)"))
         self.assertEqual(owner.count("for aid in state.list_claimable_outbound_ids()"), 1)
         self.assertIn("AWAITING_TEXT_FIELD", owner)
         self.assertIn("TEXT_INSERTED", NATIVE)

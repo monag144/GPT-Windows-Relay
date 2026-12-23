@@ -45,9 +45,20 @@ All 14 failures listed in the 2026-12-15 checkpoint now pass on Windows, includi
 - One read-only scanner pass, with packets not emitted: exit 0, foreground app found (ChatGPT), 18 text reads, 0 packets.
 - Output setting (`output-target.json`): mode `selected`, app `ChatGPT`, last written 2026-12-15. Not changed.
 
+## Decision and change: packets visible when the operator switches window
+
+Operator decision (2026-12-22): packets already visible when the operator moves to a window are context, not instructions. Implemented:
+
+- The scanner reports the handle of the window it read (`FOREGROUND_WINDOW_HANDLE=`).
+- The runner marks every packet on screen as seen when the foreground window changes (`foreground_change_rebaselines`). They are never executed on that switch. Logged as `NATIVE_FOREGROUND_CHANGED_BASELINE=`.
+- A new packet that appears later in the same window still runs.
+
+Limits: a new conversation inside the same window keeps the same handle, so its packets are not re-baselined. A packet that arrives while the operator is in another app is not seen until that window is foreground, and then it is marked as context and does not run.
+Tests: `tests/test_foreground_switch_baseline.py`. Full suite on Windows: 719 tests, all passing.
+Four older tests that pinned the old scan-call text were updated to the new call.
+
 ## Not done
 
-- Finding 2 (stale packets can run when a new app comes forward): no change made. This needs a decision before the armed runner is used with Auto Read on.
 - Finding 3 (scanner block list differs from sender list): no change made.
 
 - Canaries: exactly-once run and same-chat result in a non-ChatGPT app; terminal packet ignored; no re-execution after restart. They need the new runner, which was not started because of the new failures.
@@ -55,6 +66,5 @@ All 14 failures listed in the 2026-12-15 checkpoint now pass on Windows, includi
 
 ## Next
 
-1. Decide how to handle finding 2 before running the new runner armed with Auto Read on.
-2. Align the scanner's block list with the sender's (finding 3).
-3. Restart and canaries, then update this report.
+1. Align the scanner's block list with the sender's (finding 3).
+2. Restart and canaries, then update this report.

@@ -297,6 +297,11 @@ def get_status() -> dict:
 
 
 def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
+    return read_scan_with_window(require_app=require_app)[0]
+
+
+def read_scan_with_window(*, require_app: bool = False) -> tuple[list[tuple[str, str]], int]:
+    """Return (candidates, foreground window handle read by the scanner)."""
     if not SCANNER.exists():
         raise RuntimeError("NATIVE_UIA_SCANNER_MISSING")
     ps = shutil.which("powershell.exe")
@@ -326,6 +331,13 @@ def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
             documents = 0
         if not ready or documents < 1:
             raise RuntimeError("NATIVE_FOREGROUND_APP_NOT_READY")
+    window_handle = 0
+    for line in proc.stdout.splitlines():
+        if line.startswith("FOREGROUND_WINDOW_HANDLE="):
+            try:
+                window_handle = int(line.partition("=")[2])
+            except ValueError:
+                window_handle = 0
     items = []
     current_id = None
     for line in proc.stdout.splitlines():
@@ -346,7 +358,22 @@ def read_scan(*, require_app: bool = False) -> list[tuple[str, str]]:
             except (ValueError, UnicodeError, wr.RelayError):
                 pass
             current_id = None
-    return items
+    return items, window_handle
+
+
+def foreground_change_rebaselines(last_window: int | None, window: int,
+                                 candidates: list[tuple[str, str]],
+                                 seen: set[str]) -> bool:
+    """Mark packets on screen as seen when the operator moves to another window.
+
+    Packets visible when a window first comes forward are context, not new
+    instructions. They are never executed on that switch. A later packet that
+    appears in the same window still runs. Returns True when a switch occurred.
+    """
+    if last_window is None or window == last_window:
+        return False
+    seen.update(aid for aid, _ in candidates)
+    return True
 
 
 def kill_process_tree(pid: int):
@@ -1333,6 +1360,7 @@ def runner():
         # Establish the first baseline only after its UIA document is ready.
         seen = set()
         baseline_ready = False
+        last_foreground_window = None
         next_foreground_probe = 0.0
         deferred_foreground_hwnd = None
         watchdog = DeliveryWatchdog()
@@ -1454,11 +1482,17 @@ def runner():
                 cfg = configuration()
                 read_started = time.monotonic()
                 if cfg.get("auto_read", True):
-                    candidates = read_scan(require_app=True)
+                    candidates, window_handle = read_scan_with_window(require_app=True)
                 else:
                     candidates = []
+                    window_handle = 0
                     baseline_ready = False
                 read_elapsed_ms = int((time.monotonic() - read_started) * 1000)
+                if cfg.get("auto_read", True) and foreground_change_rebaselines(
+                        last_foreground_window, window_handle, candidates, seen):
+                    note("NATIVE_FOREGROUND_CHANGED_BASELINE=" + str(len(candidates)))
+                if cfg.get("auto_read", True):
+                    last_foreground_window = window_handle
                 if cfg.get("auto_read", True) and not baseline_ready:
                     seen.update(aid for aid, _ in candidates)
                     baseline_ready = True
