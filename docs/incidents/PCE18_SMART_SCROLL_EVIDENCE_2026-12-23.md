@@ -23,3 +23,11 @@
 
 - The HUD click followed by returning to Claude would look like a window switch and would baseline packets already on screen. This matches the report, but has not been reproduced.
 - Smart Scroll may find nothing to follow in the Claude chat window if it does not expose a stop or bottom control. The scan above is consistent with that, but it did not test a streaming reply.
+
+## Canary B result (2026-12-23, after the baseline fix in 2081561)
+
+- Packet `PCE18-CANARY-B-20261222-2116` (`echo PCE18_CANARY_B_OK`) was shown in the Claude app with Claude in front.
+- Observed in the runner log: `NATIVE_ACTION_EXECUTE` once, `NATIVE_ACTION_RESULT ... STATUS=OK`, and `NATIVE_DELIVERY_PHASE=SUBMITTED`, with the sender stages `TEXT_INSERTION_VERIFIED`, `CLICK_COMPLETED` and `CONFIRMED_IN_CONVERSATION`.
+- Observed: the result file `results\PCE18-CANARY-B-20261222-2116.json` exists, with exit code 0 and stdout `PCE18_CANARY_B_OK`.
+- Canary A (`PCE18-CANARY-A-20261222-2115`) did not run before the fix. Its ID may have been marked as baseline at startup. Not re-tested.
+- Not tested in this pass: the HUD-click window switch (check b), terminal, Notepad, restart replay, and the unrelated-draft hold (checks c–f).
