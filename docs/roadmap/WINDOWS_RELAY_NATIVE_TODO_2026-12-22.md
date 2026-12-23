@@ -27,6 +27,9 @@ Labels: **observed** = seen on the PC or in the repo today. **code** = read in s
    - If the operator clicks another window, it stops and does not scroll that window or the old one.
    - Current code (read 2026-12-22, `Follow-ChatGPT-DesktopGeneration.ps1`, `Invoke-FollowPass`): scrolls while any generation control is visible, or any transcript text was added, or within 2400 ms of either. The only stop is the closing tag. Not packet-gated.
    - Evidence 2026-12-23 (`PCE18_SMART_SCROLL_EVIDENCE_2026-12-23.md`): the Claude app exposes 2 Document controls and 112 Text nodes, no "Stop generating" and no "Scroll to bottom" button. The transcript reader only accepts Document controls, and treats two equally good documents as ambiguous (inference: it may be blind in Claude).
+   - **2026-12-22 22:44 PST, live, code at `26038ec`: Smart Scroll did NOT scroll.** Packet `CLAUDE-RELAY-TEST-20261222-005` (about 15,000 characters, 200 lines) was written into the Claude app in front. The operator saw no scrolling. Observed by the operator. The packet itself was detected and ran once without FORCE READ (it failed only because the cmd command line limit is 8191 characters). The worker's status at 22:38 showed `packet_open: false`, `tail_mode: TRANSCRIPT_READ`, 2 transcript candidates. Cause not yet found.
+   - Needed to find it: a per-pass trace log for Smart Scroll (time, foreground handle, tail changed, packet_open, action chosen, result of the scroll call), written to a dated file under `GPTWindowsRelayDesktop\logs`, so a failed run can be read afterwards without a person watching.
+   - Test packet rule learned: a packet's command must stay under 8191 characters for `cmd`, even though the relay accepts up to 20000.
    - Not yet changed. Needs a Windows run: the state-machine test needs PowerShell, which the author did not have.
 8. **Naming and doc authority.** See `docs/audits/AUDIT_2026-12-22_DOCUMENT_NAMES_AND_AUTHORITY.md`.
 
