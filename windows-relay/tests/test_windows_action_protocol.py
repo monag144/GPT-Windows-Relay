@@ -34,6 +34,30 @@ class WindowsActionProtocolTests(unittest.TestCase):
             with self.assertRaises(relay.PacketError):
                 relay.extract(packet)
 
+    def test_background_reader_requires_an_accessible_foreground_app(self):
+        packet=self.packet('[Windows_Command]','[/Windows_Command]')
+        encoded=base64.b64encode(packet.encode()).decode()
+        output=('FOREGROUND_APP_FOUND=True\nDOCUMENT_READS=1\n'
+                'CANDIDATE_ID=tag-test-001\nCANDIDATE_PACKET_B64='+encoded)
+        with patch.object(native.shutil,'which',return_value='powershell.exe'), \
+             patch.object(native.subprocess,'run',return_value=SimpleNamespace(stdout=output,returncode=0)):
+            self.assertEqual(native.read_scan(require_app=True),
+                             [('tag-test-001',packet)])
+        unavailable='FOREGROUND_APP_FOUND=False\nDOCUMENT_READS=0\n'
+        with patch.object(native.shutil,'which',return_value='powershell.exe'), \
+             patch.object(native.subprocess,'run',return_value=SimpleNamespace(stdout=unavailable,returncode=0)):
+            with self.assertRaisesRegex(RuntimeError,'NATIVE_FOREGROUND_APP_NOT_READY'):
+                native.read_scan(require_app=True)
+
+    def test_foreground_scanner_is_not_chatgpt_only(self):
+        source=(Path(__file__).resolve().parents[1]/'tools'/
+                'Watch-ChatGPT-ActionCandidates.ps1').read_text(encoding='utf-8')
+        self.assertIn('Find-ForegroundCommandWindow',source)
+        self.assertIn('GetForegroundWindow',source)
+        self.assertIn('FOREGROUND_APP_FOUND=',source)
+        self.assertIn("'ControlType.Text','ControlType.Edit','ControlType.Document'",source)
+        self.assertIn('WindowsTerminal',source)
+
     def packet(self, opening, closing):
         return opening + '''
 {"version":1,"platform":"windows","id":"tag-test-001","session":"katana.native","action":"EXEC","shell":"cmd","command":"echo ok"}
