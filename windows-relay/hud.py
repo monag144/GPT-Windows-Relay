@@ -265,6 +265,8 @@ def native_snapshot():
         'outbound_unresolved_count':outstanding_count,'delivery_health':health,
     }
 
+_LAST_EXTERNAL_HWND=[0]  # last foreground window that was not this HUD
+
 def remember_external_foreground(last: dict) -> None:
     """Keep the selected destination before clicking the HUD steals focus."""
     if os.name != "nt":
@@ -278,6 +280,7 @@ def remember_external_foreground(last: dict) -> None:
     user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd),ctypes.byref(pid))
     if pid.value and pid.value != os.getpid():
         last.update(hwnd=hwnd,seen=time.monotonic())
+        _LAST_EXTERNAL_HWND[0]=hwnd
 
 
 def force_read_from_last_foreground(snap: dict, last: dict) -> str:
@@ -356,6 +359,15 @@ def focus_chatgpt_for_forced_delivery():
     """
     if os.name != "nt": return False
     user32=ctypes.windll.user32; kernel32=ctypes.windll.kernel32
+    # App-neutral: hand focus back to whichever window the operator was in
+    # (Claude, Gemini, Grok, a custom agent, ChatGPT) before this click.
+    # Only ChatGPT.exe is searched if no such window is still available.
+    remembered=_LAST_EXTERNAL_HWND[0]
+    if (remembered and user32.IsWindow(ctypes.c_void_p(remembered))
+            and user32.IsWindowVisible(ctypes.c_void_p(remembered))
+            and not user32.IsIconic(ctypes.c_void_p(remembered))
+            and user32.SetForegroundWindow(ctypes.c_void_p(remembered))):
+        return True
     QueryFullProcessImageNameW=kernel32.QueryFullProcessImageNameW
     QueryFullProcessImageNameW.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_wchar_p,ctypes.POINTER(ctypes.c_uint)]
     QueryFullProcessImageNameW.restype=ctypes.c_bool

@@ -904,12 +904,24 @@ function Test-ExactOwnDraft($target,[string]$marker){
     }catch{Add-CourierReadError $_;return $false}
 }
 
+function Test-ChatAppProcessName([string]$name){
+    # Any application can host an agent chat: Claude, Gemini, Grok, ChatGPT or
+    # a custom API agent. Shells, terminals and plain-text editors never
+    # qualify; they must not receive Enter or a Send activation. A qualifying
+    # process must still pass every structural proof used by the callers:
+    # an editable composer, the exact own draft, one unique Send control and
+    # the originating action visible in the same conversation.
+    if([string]::IsNullOrWhiteSpace($name)){return $false}
+    return ($name -notmatch '^(?i:cmd|conhost|powershell|powershell_ise|pwsh|windowsterminal|wt|openconsole|mintty|bash|wsl|wslhost|notepad|notepad\+\+|wordpad)$')
+}
+
 function Test-ChatGPTSubmissionTarget($target){
-    # Auto-resend is *only* for a proven native ChatGPT composer. Other
-    # editors (including Notepad and terminals) never receive Enter.
+    # Name kept for compatibility. Auto-send and recovery are only for a proven
+    # chat composer in a chat-capable app. Other editors (including Notepad and
+    # terminals) never receive Enter.
     try{
         $proc=Get-Process -Id ([int]$target.window.Current.ProcessId) -ErrorAction Stop
-        if($proc.ProcessName -ine 'ChatGPT'){return $false}
+        if(-not (Test-ChatAppProcessName $proc.ProcessName)){return $false}
         $kind=[string]$target.editor.Current.ControlType.ProgrammaticName
         return ($kind -in @('ControlType.Edit','ControlType.Document'))
     }catch{return $false}
@@ -917,11 +929,11 @@ function Test-ChatGPTSubmissionTarget($target){
 
 function Get-BackgroundPendingChatTarget([string]$marker){
     # A pending result is already typed and has a unique durable receipt.
-    # Search only ChatGPT, and only if the operator selected ChatGPT or AUTO.
+    # Search only chat-capable apps, and only if the operator selected one or AUTO.
     # This never activates a window, changes focus, types, or clears a draft.
     if($script:outputPolicy.mode -ne 'auto' -and
        -not ($script:outputPolicy.mode -eq 'selected' -and
-             [string]$script:outputPolicy.app -ieq 'ChatGPT')){return $null}
+             (Test-ChatAppProcessName ([string]$script:outputPolicy.app)))){return $null}
     $root=[System.Windows.Automation.AutomationElement]::RootElement
     $windows=$root.FindAll([System.Windows.Automation.TreeScope]::Children,
                            [System.Windows.Automation.Condition]::TrueCondition)
@@ -929,7 +941,10 @@ function Get-BackgroundPendingChatTarget([string]$marker){
     foreach($window in $windows){
         try{
             $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
-            if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT' -or $window.Current.IsOffscreen){continue}
+            if($null -eq $proc -or -not (Test-ChatAppProcessName $proc.ProcessName) -or
+               ($script:outputPolicy.mode -eq 'selected' -and
+                $proc.ProcessName -ine [string]$script:outputPolicy.app) -or
+               $window.Current.IsOffscreen){continue}
             $hwnd=[IntPtr]$window.Current.NativeWindowHandle
             if($hwnd -eq [IntPtr]::Zero){continue}
             $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
@@ -973,7 +988,7 @@ function Inspect-PendingChatDraft([string]$marker){
     foreach($window in $windows){
         try{
             $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
-            if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT'){continue}
+            if($null -eq $proc -or -not (Test-ChatAppProcessName $proc.ProcessName)){continue}
             $hwnd=[IntPtr]$window.Current.NativeWindowHandle
             $nodes=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                                    [System.Windows.Automation.Condition]::TrueCondition)

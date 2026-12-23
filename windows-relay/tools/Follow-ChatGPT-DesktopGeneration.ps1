@@ -49,13 +49,19 @@ function Test-FollowAllowed {
         return ($cfg.armed -eq $true -and $cfg.off -eq $false -and $cfg.auto_read -ne $false -and $cfg.smart_scroll -ne $false)
     }catch{return $false}
 }
+function Test-ChatAppProcessName([string]$name){
+    # Follow any chat-capable foreground app (Claude, Gemini, Grok, ChatGPT, a
+    # custom agent). Shells, terminals and plain-text editors are never followed.
+    if([string]::IsNullOrWhiteSpace($name)){return $false}
+    return ($name -notmatch '^(?i:cmd|conhost|powershell|powershell_ise|pwsh|windowsterminal|wt|openconsole|mintty|bash|wsl|wslhost|notepad|notepad\+\+|wordpad)$')
+}
 function Get-ForegroundChat {
     $hwnd=[CourierScrollNative]::GetForegroundWindow()
     if($hwnd -eq [IntPtr]::Zero){return $null}
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if($null -eq $window){return $null}
     $proc=Get-Process -Id ([int]$window.Current.ProcessId) -ErrorAction SilentlyContinue
-    if($null -eq $proc -or $proc.ProcessName -ine 'ChatGPT'){return $null}
+    if($null -eq $proc -or -not (Test-ChatAppProcessName $proc.ProcessName)){return $null}
     return @{hwnd=$hwnd;window=$window}
 }
 function Test-SameForeground($chat){

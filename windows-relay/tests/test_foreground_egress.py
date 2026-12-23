@@ -219,7 +219,23 @@ class ForegroundResultTests(unittest.TestCase):
                         fallback.index("[CourierNativeEditor]::FocusedChild"))
         chat_submit = SENDER.split("function Test-ChatGPTSubmissionTarget(", 1)[1].split(
             "function Invoke-ExistingDraftSubmit(", 1)[0]
-        self.assertIn("if($proc.ProcessName -ine 'ChatGPT'){return $false}", chat_submit)
+        # Auto-send is app-neutral (Claude, Gemini, Grok, custom agents) but
+        # never for shells, terminals or plain-text editors.
+        self.assertIn("if(-not (Test-ChatAppProcessName $proc.ProcessName)){return $false}", chat_submit)
+        self.assertNotIn("ProcessName -ine 'ChatGPT'", chat_submit)
+        predicate = SENDER.split("function Test-ChatAppProcessName(", 1)[1].split("function Test-ChatGPTSubmissionTarget(", 1)[0]
+        for shell in ("cmd", "powershell", "pwsh", "windowsterminal", "notepad"):
+            self.assertIn(shell, predicate)
+        self.assertNotIn("'ChatGPT'", predicate)
+        # Source evidence (originating action visible in the same chat) is
+        # still required before any chat submission.
+        self.assertIn("CHAT_SOURCE_ACTION_NOT_VISIBLE", SENDER)
+        # Receipt watchdog inspection and background draft search are app-neutral too.
+        for fn, end in (("function Get-BackgroundPendingChatTarget(", "function Get-DraftReadMetadata("),
+                        ("function Inspect-PendingChatDraft(", "function Invoke-ExistingDraftSubmit(")):
+            body = SENDER.split(fn, 1)[1].split(end, 1)[0]
+            self.assertIn("Test-ChatAppProcessName", body)
+            self.assertNotIn("ProcessName -ine 'ChatGPT'", body)
         self.assertNotIn("VK_RETURN", SENDER)
         self.assertNotIn("SendKeys", SENDER)
         self.assertNotIn("subprocess.run(", SENDER)

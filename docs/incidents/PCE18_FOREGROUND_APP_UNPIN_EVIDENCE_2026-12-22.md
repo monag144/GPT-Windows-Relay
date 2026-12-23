@@ -28,12 +28,12 @@ Screenshots contain private desktop/browser information; the raw image and the c
 - OBSERVED: commits `b47b03d`, `aa00f68`, `5de2bdc` (2026-12-22 16:58–16:59) generalize the native scanner (`Watch-ChatGPT-ActionCandidates.ps1`) to the foreground app, excluding cmd / PowerShell / Windows Terminal.
 - OBSERVED: commit `8696529` (2026-12-21) contained a corrupted `windows-relay/hud.py` (truncated tool output pasted into the file; `SyntaxError`). At `5de2bdc` `hud.py` parses (Python AST parse).
 - OBSERVED: at `5de2bdc` these were still gated to the ChatGPT process: Auto-Send/recovery and background-draft search (`Send-Foreground-TextResult.ps1`, `Test-ChatGPTSubmissionTarget`), the receipt watchdog's inspector (`Inspect-PendingChatDraft`), Smart Scroll (`Follow-ChatGPT-DesktopGeneration.ps1`, `Get-ForegroundChat`) and the HUD focus buttons (`focus_chatgpt_for_forced_delivery`).
-- OBSERVED: a **pending patch** (not in this repo; delivered to the operator as `unpin-chatgpt-any-foreground-app.patch`, 5 files: `hud.py`, `Send-Foreground-TextResult.ps1`, `Follow-ChatGPT-DesktopGeneration.ps1`, `tests/test_foreground_egress.py`, `tests/test_native_smart_scroll.py`) replaces the ChatGPT-only process gate with `Test-ChatAppProcessName` (any app except shells, terminals and Notepad-class editors) and makes the HUD focus buttons return to the window the operator was in. Unchanged: originating action visible in the same conversation, exact own draft, one unique Send control.
+- OBSERVED: the **unpin change** (committed on this branch right after this log; originally delivered to the operator as `unpin-chatgpt-any-foreground-app.patch`, 5 files: `hud.py`, `Send-Foreground-TextResult.ps1`, `Follow-ChatGPT-DesktopGeneration.ps1`, `tests/test_foreground_egress.py`, `tests/test_native_smart_scroll.py`) replaces the ChatGPT-only process gate with `Test-ChatAppProcessName` (any app except shells, terminals and Notepad-class editors) and makes the HUD focus buttons return to the window the operator was in. Unchanged: originating action visible in the same conversation, exact own draft, one unique Send control.
 - OBSERVED tests (Linux, static and Python only): 667 tests, 3 failures + 10 errors both at `5de2bdc` and with the patch; no failing test name appears that was absent from the baseline. Two tests that pinned the old ChatGPT-only gate were updated.
-- NOT DONE: no PowerShell/UIA code was run; no Windows qualification; patch not applied to the repo; nothing deployed.
+- NOT DONE: no PowerShell/UIA code was run; no Windows qualification; nothing deployed. The change is on the branch but is **not qualified** — do not deploy it before Windows qualification.
 - Superseded: `fix-hud-truncation.patch` (written against `8696529`) is not needed at `5de2bdc`.
 
-## Not changed by the pending patch
+## Not changed by the unpin change
 
 - Explicit ChatGPT output selection keeps its special handling; other selected apps use window/field identity matching, which may not survive an app that recreates its window.
 - File, launcher and HUD-mode names still say ChatGPT (for example `native-chatgpt-app`).
@@ -41,7 +41,7 @@ Screenshots contain private desktop/browser information; the raw image and the c
 ## Open items
 
 1. Confirm which build is running on the PC.
-2. Apply the patch on the repair branch, run the suite, commit (Claude Code).
+2. Claude Code: pull the branch, re-run the suite (expect the same 3 failures + 10 errors as baseline).
 3. Windows qualification of the PowerShell changes before any deployment.
 4. Decide whether to switch the HUD output to AUTO.
 5. Decide whether to add an operator-chosen app allowlist.
