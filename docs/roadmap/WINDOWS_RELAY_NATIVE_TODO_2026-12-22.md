@@ -19,7 +19,13 @@ Labels: **observed** = seen on the PC or in the repo today. **code** = read in s
 4. **Journal cap breaks "never re-execute an ID".** `windows_relay.py` removes the oldest processed IDs once there are more than 500, and the native relay reuses that journal. Observed: 102 processed IDs on 2026-12-22, so the cap has not been reached. Once it is, an evicted ID's packet still on screen would run again. code.
 5. **Same-window conversation switch is not re-baselined.** Known gap, deferred by the Director. Scope when taken up: any code output or chat field.
 6. **Behavioral test for the runner loop.** Loop wiring is only checked by source order. Add a test that drives the loop through a window switch.
-7. **Smart Scroll in a non-ChatGPT app.** Changed to any foreground app. Not run live. unknown.
+7. **Smart Scroll must follow code output only, and only in the window in front.** Requirement (the Director, 2026-12-22 22:25 PST):
+   - It scrolls only while a command packet is being written, from its opening tag to its closing tag, so the scanner can read the whole block. No packet being written, no scrolling.
+   - It is not a timer. No scrolling on prose, on a visible "Stop" control alone, or for a fixed grace period.
+   - If the operator clicks another window, it stops and does not scroll that window or the old one.
+   - Current code (read 2026-12-22, `Follow-ChatGPT-DesktopGeneration.ps1`, `Invoke-FollowPass`): scrolls while any generation control is visible, or any transcript text was added, or within 2400 ms of either. The only stop is the closing tag. Not packet-gated.
+   - Evidence 2026-12-23 (`PCE18_SMART_SCROLL_EVIDENCE_2026-12-23.md`): the Claude app exposes 2 Document controls and 112 Text nodes, no "Stop generating" and no "Scroll to bottom" button. The transcript reader only accepts Document controls, and treats two equally good documents as ambiguous (inference: it may be blind in Claude).
+   - Not yet changed. Needs a Windows run: the state-machine test needs PowerShell, which the author did not have.
 8. **Naming and doc authority.** See `docs/audits/AUDIT_2026-12-22_DOCUMENT_NAMES_AND_AUTHORITY.md`.
 
 ## Accepted risk (the Director, 2026-12-22)
